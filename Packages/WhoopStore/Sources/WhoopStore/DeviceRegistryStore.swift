@@ -143,6 +143,8 @@ public struct DeviceRegistryStore: Sendable {
         // asserts this list covers every deviceId-keyed table in Database.swift so future migrations
         // can't reintroduce the gap.
         "rawBatch", "labMarker", "sleepStateSample", "liveSession",
+        // nikhil/custom: the archived minutes of the per-second streams (RawArchive.swift).
+        "minuteSummary",
         // v25-oura-raw: the opt-in Oura cloud-import raw archive is deviceId-keyed too, so "delete this
         // device's data" must clear it — else an imported Oura source's payloads would survive deletion.
         "ouraRaw",

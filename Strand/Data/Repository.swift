@@ -2007,7 +2007,11 @@ final class Repository: ObservableObject {
                 // the main actor and can't beach-ball a dense day. Mirrors `restageFromRaw`.
                 var perId: [[HRSample]] = []
                 for id in unionIds {
-                    perId.append((try? await store.hrSamples(deviceId: id, from: from, to: to, limit: 200_000)) ?? [])
+                    let raw = (try? await store.hrSamples(deviceId: id, from: from, to: to, limit: 200_000)) ?? []
+                    // nikhil/custom: an archived day (RawRetention) has one averaged point per minute.
+                    let minutes = ((try? await store.minuteSummaries(deviceId: id, from: from, to: to)) ?? [])
+                        .compactMap { m in m.hrAvg.map { HRSample(ts: m.ts, bpm: Int($0.rounded())) } }
+                    perId.append(raw + minutes)
                 }
                 let points = await Task.detached(priority: .utility) {
                     Self.dedupSortRawHr(perId)
@@ -2034,8 +2038,12 @@ final class Repository: ObservableObject {
         let familyById = Self.skinTempFamilies(store: store, ids: unionIds)
         var perId: [[TrendPoint]] = []
         for id in unionIds {
-            perId.append(await timelineRawMetric(metric: metric, store: store, source: id,
-                                                 family: familyById[id] ?? .whoop5, from: from, to: to))
+            let family = familyById[id] ?? .whoop5
+            let raw = await timelineRawMetric(metric: metric, store: store, source: id,
+                                              family: family, from: from, to: to)
+            let archived = await timelineArchivedMetric(metric: metric, store: store, source: id,
+                                                        family: family, from: from, to: to)
+            perId.append(raw + archived)
         }
         let points = await Task.detached(priority: .utility) {
             Self.dedupSortDownsampleRaw(perId, isRaw: isRaw, bucketSeconds: bucket)
@@ -2101,6 +2109,31 @@ final class Repository: ObservableObject {
             return !(((try? await store.respSamples(deviceId: deviceId, from: 0, to: now, limit: 1)) ?? []).isEmpty)
         default:
             return true
+        }
+    }
+
+    /// nikhil/custom: points for a day whose per-second rows were archived into minutes (`RawRetention`),
+    /// in the same display units as `timelineRawMetric`. HRV is the stored 5-minute rMSSD; motion is the
+    /// minute's RMS gravity magnitude. Metrics the archive doesn't keep (SpO₂, respiration, ring motion)
+    /// return nothing, as does any window with no archived minutes.
+    private func timelineArchivedMetric(metric: TimelineMetric, store: WhoopStore, source: String,
+                                        family: DeviceFamily, from: Int, to: Int) async -> [TrendPoint] {
+        let keeps: Set<TimelineMetric> = [.hrv, .skinTemp, .motion, .bandSleepState]
+        guard keeps.contains(metric) else { return [] }
+        let minutes = (try? await store.minuteSummaries(deviceId: source, from: from, to: to)) ?? []
+        return minutes.compactMap { m -> TrendPoint? in
+            switch metric {
+            case .hrv:
+                return m.rmssd.map { Self.timelinePoint(m.ts, $0) }
+            case .skinTemp:
+                return m.skinTempRaw.map { Self.timelinePoint(m.ts, skinTempCelsius(raw: Int($0.rounded()), family: family)) }
+            case .motion:
+                return m.motion.map { Self.timelinePoint(m.ts, $0) }
+            case .bandSleepState:
+                return m.sleepState.map { Self.timelinePoint(m.ts, Double($0)) }
+            default:
+                return nil
+            }
         }
     }
 

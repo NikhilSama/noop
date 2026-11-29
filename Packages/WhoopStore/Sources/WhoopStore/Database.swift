@@ -1103,6 +1103,12 @@ extension WhoopStore {
         migrator.registerMigration("v47-rr-whoop5-fill") { db in
             try db.execute(sql: WhoopStore.whoop5RrFillMigrationSQL)
         }
+        // nikhil/custom: bounded raw storage (`RawArchive.swift`). Additive: three small tables and the
+        // insert-counter triggers. The WITHOUT ROWID rebuild of the big sensor tables is NOT done here, it
+        // runs later in the background one table at a time.
+        migrator.registerMigration("v48-raw-archive") { db in
+            try WhoopStore.createRawArchiveSchema(db)
+        }
         return migrator
     }
 }

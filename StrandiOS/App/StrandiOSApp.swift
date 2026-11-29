@@ -224,6 +224,9 @@ struct StrandiOSApp: App {
         Task.detached(priority: .utility) {
             let task = await UIApplication.shared.beginBackgroundTask(withName: "noop-folder-backup", expirationHandler: nil)
             await FolderBackup.catchUpIfDue(checkpoint: { await repo.checkpointForBackup() })
+            // nikhil/custom: after the day's backup, keep the database bounded (32 days of per-second raw,
+            // minute summaries before that). Returns at once when there's nothing to do.
+            if let store = await repo.storeHandle() { await RawRetention.run(store: store) }
             await CoachChatLog.uploadIfDue()
             await UIApplication.shared.endBackgroundTask(task)
         }

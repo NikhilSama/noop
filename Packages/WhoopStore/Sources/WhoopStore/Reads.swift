@@ -193,8 +193,10 @@ extension WhoopStore {
     /// streams atomically: HR can land first and motion/gravity later. A pass run between those commits sees
     /// no usable sleep, then the post-offload gate used to skip the decisive retry because HR itself had not
     /// changed. Fingerprint the complete scoring input instead. HR keeps its established count+timestamp
-    /// fingerprint; the other streams use SQLite's monotonic rowid frontier, which catches old backfills
-    /// without full-table COUNT scans over millions of dense motion/R-R rows.
+    /// fingerprint; the other streams use a monotonic insert frontier, which catches old backfills
+    /// without full-table COUNT scans over millions of dense motion/R-R rows. For the sensor tables rebuilt
+    /// WITHOUT ROWID (nikhil/custom, `RawArchive.swift`) that frontier is the trigger-kept `streamRevision`
+    /// counter; the small tables still use MAX(rowid).
     /// `v3` also witnesses authoritative WHOOP 5 RR promotions and registry-only source-policy changes.
     /// The version changes the persisted watermark once so the normal recent window is recomputed.
     /// Older persisted scores remain until explicitly rescored; raw legacy intervals stay on disk.
@@ -205,7 +207,7 @@ extension WhoopStore {
                   (SELECT COUNT(*) FROM hrSample) AS hc,
                   (SELECT COALESCE(MAX(ts), 0) FROM hrSample) AS hm,
                   (SELECT COALESCE(MAX(rowid), 0) FROM ppgHrSample) AS p,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM rrInterval) AS r,
+                  (SELECT COALESCE((SELECT n FROM streamRevision WHERE name = 'r'), 0)) AS r,
                   (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 5
                      AND (tsSuspect IS NULL OR tsSuspect <> 1)) AS w5,
                   (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 7
@@ -216,12 +218,12 @@ extension WhoopStore {
                     (SELECT QUOTE(id) || ':' || QUOTE(brand) || ':' || QUOTE(model) || ':' || QUOTE(status) AS identity
                      FROM pairedDevice ORDER BY id)) AS registry,
                   (SELECT COALESCE(MAX(rowid), 0) FROM respSample) AS x,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM gravitySample) AS g,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM sleepStateSample) AS s,
+                  (SELECT COALESCE((SELECT n FROM streamRevision WHERE name = 'g'), 0)) AS g,
+                  (SELECT COALESCE((SELECT n FROM streamRevision WHERE name = 's'), 0)) AS s,
                   (SELECT COALESCE(MAX(rowid), 0) FROM event) AS e,
                   (SELECT COALESCE(MAX(rowid), 0) FROM spo2Sample) AS o,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM skinTempSample) AS t,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM stepSample) AS z
+                  (SELECT COALESCE((SELECT n FROM streamRevision WHERE name = 't'), 0)) AS t,
+                  (SELECT COALESCE((SELECT n FROM streamRevision WHERE name = 'z'), 0)) AS z
                 """) else { return "" }
             let hc: Int = row["hc"], hm: Int = row["hm"]
             let keys = ["p", "r", "x", "g", "s", "e", "o", "t", "z"]
@@ -366,7 +368,27 @@ extension WhoopStore {
                 """, arguments: [primaryId, from, to, primaryId, from, to,
                                  secondaryId, from, to, secondaryId, from, to])
             else { return HRWindowStats(n: 0, avg: nil, max: nil) }
-            return HRWindowStats(n: row["n"], avg: row["avg"], max: row["max"])
+            let raw = HRWindowStats(n: row["n"], avg: row["avg"], max: row["max"])
+            // nikhil/custom: archived minutes (RawArchive.swift) stand in for deleted seconds, weighted by the
+            // seconds each was built from, deduped across the two ids the same way (primary wins).
+            guard let m = try Row.fetchOne(db, sql: """
+                SELECT SUM(hrCount) AS n, SUM(hrAvg * hrCount) AS total, MAX(hrMax) AS max FROM (
+                    SELECT ts, MIN(pri), hrAvg, hrCount, hrMax FROM (
+                        SELECT ts, hrAvg, hrCount, hrMax, 0 AS pri FROM minuteSummary
+                        WHERE deviceId = ? AND ts >= ? AND ts <= ? AND hrCount > 0
+                        UNION ALL
+                        SELECT ts, hrAvg, hrCount, hrMax, 1 FROM minuteSummary
+                        WHERE deviceId = ? AND ts >= ? AND ts <= ? AND hrCount > 0
+                    ) GROUP BY ts
+                )
+                """, arguments: [primaryId, from, to, secondaryId, from, to]),
+                  let mn: Int = m["n"], mn > 0, let mTotal: Double = m["total"]
+            else { return raw }
+            let n = raw.n + mn
+            let avg = ((raw.avg ?? 0) * Double(raw.n) + mTotal) / Double(n)
+            let mMax: Int? = m["max"]
+            let max = [raw.max, mMax].compactMap { $0 }.max()
+            return HRWindowStats(n: n, avg: avg, max: max)
         }
     }
 
@@ -385,21 +407,28 @@ extension WhoopStore {
             // autocorrelation conf — so a bucket touched by ANY weak-optical estimate reads as weak
             // (conservative), and a purely-measured bucket stays 1.0. Purely additive projection:
             // the bpm aggregate and the anti-join semantics are byte-identical. (ryanAtriumAi #988)
+            // nikhil/custom: archived minutes (`minuteSummary`, RawArchive.swift) join as one row each, with
+            // their own min/max carried in lo/hi. They only exist where the per-second rows were deleted,
+            // so nothing is counted twice; for raw rows lo = hi = bpm and every aggregate is unchanged.
             try Row.fetchAll(db, sql: """
                 SELECT (ts / ?) * ? AS bucket, AVG(bpm) AS avgBpm, MIN(conf) AS minConf,
-                       MIN(bpm) AS minBpm, MAX(bpm) AS maxBpm FROM (
-                    SELECT ts, bpm, 1.0 AS conf FROM hrSample
+                       MIN(lo) AS minBpm, MAX(hi) AS maxBpm FROM (
+                    SELECT ts, bpm, bpm AS lo, bpm AS hi, 1.0 AS conf FROM hrSample
                     WHERE deviceId = ? AND ts >= ? AND ts <= ?
                     UNION ALL
-                    SELECT p.ts, p.bpm, p.conf FROM ppgHrSample p
+                    SELECT p.ts, p.bpm, p.bpm, p.bpm, p.conf FROM ppgHrSample p
                     WHERE p.deviceId = ? AND p.ts >= ? AND p.ts <= ?
                       AND NOT EXISTS (
                         SELECT 1 FROM hrSample h
                         WHERE h.deviceId = p.deviceId AND h.ts = p.ts)
+                    UNION ALL
+                    SELECT ts, hrAvg, hrMin, hrMax, 1.0 FROM minuteSummary
+                    WHERE deviceId = ? AND ts >= ? AND ts <= ? AND hrCount > 0
                 )
                 GROUP BY ts / ?
                 ORDER BY bucket ASC
                 """, arguments: [bucket, bucket,
+                                 deviceId, from, to,
                                  deviceId, from, to,
                                  deviceId, from, to,
                                  bucket])
