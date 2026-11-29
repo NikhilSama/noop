@@ -2,6 +2,9 @@ import SwiftUI
 import StrandDesign
 import WatchKit
 import WatchConnectivity
+#if canImport(HealthKit)
+import HealthKit
+#endif
 
 // MARK: - WatchIntervalView — silent haptic HIIT, on the wrist
 //
@@ -51,9 +54,14 @@ struct WatchIntervalView: View {
     @State private var remaining = 30      // seconds left in the current phase
     @State private var running = false
     @State private var elapsed = 0         // total elapsed seconds across the session
+    /// Wall-clock instant the current phase ends, while running. The countdown is derived from this rather
+    /// than counted down per tick, so a late or skipped tick (wrist down, app throttled) can never stall or
+    /// stretch the session: the next tick catches up to the real time.
+    @State private var phaseEndsAt: Date?
 
-    // 1Hz tick, same cadence as the phone.
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    // Sub-second tick so the displayed second flips close to the real boundary; the timing itself comes
+    // from `phaseEndsAt`, not from counting ticks.
+    private let ticker = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
 
     // MARK: Derived
 
@@ -118,7 +126,13 @@ struct WatchIntervalView: View {
         .background(StrandPalette.surfaceBase.ignoresSafeArea())
         .onReceive(ticker) { _ in tick() }
         .onAppear { if !running && elapsed == 0 { resetToStart() } }
-        .onChange(of: running) { _, on in WatchWaterAutoClose.shared.setBusy("intervals", on) }
+        .onChange(of: running) { _, on in
+            WatchWaterAutoClose.shared.setBusy("intervals", on)
+            // Keep the app running with the wrist down, or watchOS suspends it and the timer (and its
+            // haptic cues) stop until the screen is woken.
+            if on { IntervalRuntimeKeeper.shared.begin() } else { IntervalRuntimeKeeper.shared.end() }
+        }
+        .onDisappear { if !running { IntervalRuntimeKeeper.shared.end() } }
     }
 
     // MARK: Header — phase chip + round chip
@@ -271,37 +285,61 @@ struct WatchIntervalView: View {
 
     // MARK: Timer logic (reimplemented to match the phone's parameters)
 
-    private func tick() {
+    private func tick(now: Date = Date()) {
         guard running, !isFinished else { return }
+        guard var endsAt = phaseEndsAt else { phaseEndsAt = now.addingTimeInterval(Double(remaining)); return }
+
+        // Cross every phase boundary that has passed (normally at most one). Each new phase is anchored to
+        // the previous phase's end, not to `now`, so a late tick does not push the rest of the session back.
+        // If several boundaries were missed, only the last one's cue plays — a burst of stale cues is noise.
+        var crossed = 0
+        while now >= endsAt, !isFinished {
+            elapsed += remaining
+            advancePhase(cue: false)
+            crossed += 1
+            endsAt = endsAt.addingTimeInterval(Double(phaseDuration))
+        }
+        if crossed > 0 {
+            if isFinished { finishCue() } else { phaseCue() }
+            phaseEndsAt = isFinished ? nil : endsAt
+            if isFinished { return }
+        }
+
+        let left = max(1, Int(ceil(endsAt.timeIntervalSince(now))))
+        guard left != remaining else { return }
+        elapsed += max(0, remaining - left)
+        remaining = left
 
         // 3-2-1 countdown tick on the last seconds of the current phase — a light wrist tap.
-        if remaining <= 3 && remaining >= 1 && !preset.countedCues
+        if remaining <= 3 && !preset.countedCues
             && IntervalPresets.countdownTicks(phaseSeconds: phaseDuration) {
             StrandHaptic.selection.play()
         }
-
-        if remaining > 1 {
-            remaining -= 1
-            elapsed += 1
-            return
-        }
-
-        // remaining hits 0 — advance to the next phase/round.
-        elapsed += 1
-        advancePhase()
     }
 
-    private func advancePhase() {
+    /// The cue for entering the current phase: a strong one into WORK, a soft one into REST.
+    private func phaseCue() {
+        switch phase {
+        case .work:
+            if preset.countedCues { countedCue(1) } else { StrandHaptic.commit.play(); strapBuzz(3) }
+        case .rest:
+            if preset.countedCues { countedCue(2) } else { StrandHaptic.light.play(); strapBuzz(1) }
+        case .done:
+            break
+        }
+    }
+
+    private func advancePhase(cue: Bool = true) {
         switch phase {
         case .work:
             if currentRound >= rounds {
                 // Last work block finished → session complete.
-                finishSession()
+                finishSession(cue: cue)
             } else {
                 // Into rest — a soft single cue.
                 phase = .rest
                 remaining = max(1, restSeconds)
-                if preset.countedCues { countedCue(2) } else { StrandHaptic.light.play(); strapBuzz(1) }
+                if cue { phaseCue() }
             }
         case .rest:
             // Rest done → work — a strong cue so you feel it without looking. A rest-first session's
@@ -309,18 +347,23 @@ struct WatchIntervalView: View {
             if leadInRest { leadInRest = false } else { currentRound += 1 }
             phase = .work
             remaining = max(1, workSeconds)
-            if preset.countedCues { countedCue(1) } else { StrandHaptic.commit.play(); strapBuzz(3) }
+            if cue { phaseCue() }
         case .done:
             break
         }
     }
 
-    private func finishSession() {
+    private func finishSession(cue: Bool = true) {
         withAnimation(.snappy) {
             phase = .done
             remaining = 0
             running = false
         }
+        phaseEndsAt = nil
+        if cue { finishCue() }
+    }
+
+    private func finishCue() {
         StrandHaptic.success.play()         // long completion cue
         strapBuzz(5)
     }
@@ -328,10 +371,14 @@ struct WatchIntervalView: View {
     private func toggleRunning() {
         if isFinished { return }
         if running {
+            // Freeze the countdown at the real remaining time; resume re-anchors from it.
+            tick()
             running = false
+            phaseEndsAt = nil
         } else {
             // Starting fresh from a clean reset → fire the opening WORK cue, like the phone does.
             let startingFresh = isCleanStart
+            phaseEndsAt = Date().addingTimeInterval(Double(remaining))
             running = true
             if startingFresh { StrandHaptic.commit.play(); strapBuzz(3) }
         }
@@ -339,6 +386,7 @@ struct WatchIntervalView: View {
 
     private func stopAndReset() {
         running = false
+        phaseEndsAt = nil
         resetToStart()
     }
 
@@ -371,6 +419,90 @@ struct WatchIntervalView: View {
         session.sendMessage([IntervalPresets.strapBuzzMessageKey: loops], replyHandler: nil, errorHandler: nil)
     }
 }
+
+// MARK: - IntervalRuntimeKeeper — keeps the app alive while a session runs
+//
+// Without a runtime session, watchOS suspends a frontmost app soon after the wrist drops, so the interval
+// ticker stops firing and the haptic cues never land until the screen is woken. A workout session is the
+// runtime grant the app already holds (`WKBackgroundModes: workout-processing`). This one has NO live
+// builder, so nothing is collected or saved to HealthKit: it only keeps the timer running. When the
+// Workout / Lift Log engine is already recording, that session keeps the app alive and this one stands
+// aside (watchOS runs one workout session at a time).
+final class IntervalRuntimeKeeper: NSObject {
+    static let shared = IntervalRuntimeKeeper()
+
+    #if canImport(HealthKit) && os(watchOS)
+    private let store = HKHealthStore()
+    private var session: HKWorkoutSession?
+    private var wanted = false
+    #endif
+
+    func begin() {
+        #if canImport(HealthKit) && os(watchOS)
+        wanted = true
+        guard session == nil, HKHealthStore.isHealthDataAvailable() else { return }
+        switch WatchWorkoutSession.shared.phase {
+        case .active, .paused, .ending: return
+        default: break
+        }
+        let workoutType = HKQuantityType.workoutType()
+        switch store.authorizationStatus(for: workoutType) {
+        case .sharingAuthorized:
+            startSession()
+        case .notDetermined:
+            store.requestAuthorization(toShare: [workoutType], read: nil) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.wanted,
+                          self.store.authorizationStatus(for: workoutType) == .sharingAuthorized else { return }
+                    self.startSession()
+                }
+            }
+        default:
+            // Denied: the timer still keeps correct time (it is wall-clock based) but cues wait for a wake.
+            WatchDiag.log("intervals: workout access denied, no background runtime")
+        }
+        #endif
+    }
+
+    func end() {
+        #if canImport(HealthKit) && os(watchOS)
+        wanted = false
+        session?.end()
+        session = nil
+        #endif
+    }
+
+    #if canImport(HealthKit) && os(watchOS)
+    private func startSession() {
+        guard session == nil else { return }
+        let config = HKWorkoutConfiguration()
+        config.activityType = .highIntensityIntervalTraining
+        config.locationType = .indoor
+        do {
+            let s = try HKWorkoutSession(healthStore: store, configuration: config)
+            s.delegate = self
+            session = s
+            s.startActivity(with: Date())
+        } catch {
+            WatchDiag.log("intervals: keep-alive session failed: \(error.localizedDescription)")
+        }
+    }
+    #endif
+}
+
+#if canImport(HealthKit) && os(watchOS)
+extension IntervalRuntimeKeeper: HKWorkoutSessionDelegate {
+    func workoutSession(_ workoutSession: HKWorkoutSession, didChangeTo toState: HKWorkoutSessionState,
+                        from fromState: HKWorkoutSessionState, date: Date) {}
+
+    func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
+        WatchDiag.log("intervals: keep-alive session failed: \(error.localizedDescription)")
+        DispatchQueue.main.async { [weak self] in
+            if self?.session === workoutSession { self?.session = nil }
+        }
+    }
+}
+#endif
 
 #if DEBUG
 #Preview("Watch Interval") {
