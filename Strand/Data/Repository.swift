@@ -1809,27 +1809,42 @@ final class Repository: ObservableObject {
     /// imported night (raw never dense) is left untouched (`restageFromRaw` returns nil). Reads/writes the
     /// COMPUTED source , the same one `analyzeRecent` reads edited rows from. Returns the (possibly
     /// refreshed) edited rows so the caller recomputes daily aggregates from the corrected stages.
-    func selfHealEditedStages(from windowStart: Int, to windowEnd: Int) async -> [CachedSleepSession] {
+    func selfHealEditedStages(from windowStart: Int, to windowEnd: Int,
+                              engineComputedId: String? = nil) async -> [CachedSleepSession] {
         guard let store = await ensureStore() else { return [] }
-        func editedRows() async -> [CachedSleepSession] {
-            ((try? await store.sleepSessions(deviceId: computedDeviceId, from: windowStart,
-                                             to: windowEnd, limit: 100_000)) ?? [])
-                .filter { $0.userEdited }
+        // nikhil/custom: read every computed namespace an edited night can live in, not only the active
+        // strap's. The engine scores and stores nights under ITS computed id (the canonical "my-whoop-noop",
+        // fixed at launch), while `computedDeviceId` follows the active strap. After a strap re-add the two
+        // differ, this read came back empty, and every edit silently stopped reaching the day totals (a night
+        // edited to 1:20 → 9:29 kept scoring the 22:20 re-detection). Android already reads the engine's id.
+        var ids = computedReadIds
+        if let engineComputedId, !ids.contains(engineComputedId) { ids.insert(engineComputedId, at: 0) }
+        func editedRows() async -> [(owner: String, row: CachedSleepSession)] {
+            var out: [(owner: String, row: CachedSleepSession)] = []
+            var seen = Set<Int>()
+            for id in ids {
+                let rows = ((try? await store.sleepSessions(deviceId: id, from: windowStart,
+                                                            to: windowEnd, limit: 100_000)) ?? [])
+                for row in rows where row.userEdited && seen.insert(row.startTs).inserted {
+                    out.append((id, row))
+                }
+            }
+            return out
         }
         let edited = await editedRows()
         guard !edited.isEmpty else { return [] }
         var healed = false
-        for row in edited {
+        for (owner, row) in edited {
             // Re-derive over the LOCKED corrected window (effective onset → wake). Skip when the raw
             // isn't dense yet, or when the result already matches what's stored (steady state , no write).
             guard let newJSON = await restageFromRaw(start: row.effectiveStartTs, end: row.endTs),
                   newJSON != row.stagesJSON else { continue }
-            let n = (try? await store.updateSleepStages(deviceId: computedDeviceId,
+            let n = (try? await store.updateSleepStages(deviceId: owner,
                                                         detectedStartTs: row.startTs,
                                                         stagesJSON: newJSON)) ?? 0
             if n > 0 { healed = true }
         }
-        return healed ? await editedRows() : edited
+        return (healed ? await editedRows() : edited).map(\.row)
     }
 
     // MARK: - Metric explorer reads (generic substrate)
