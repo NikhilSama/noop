@@ -171,13 +171,20 @@ struct NutritionDayEditor: View {
                 if let i = rows.firstIndex(where: { $0.id == rowId }) { rows[i].recipeId = recipeId }
             }
         } else {
-            let now = Date()
-            let minute = Calendar.current.component(.hour, from: now) * 60 + Calendar.current.component(.minute, from: now)
+            let minute = Self.addedMinute(day: dayKey)
             await edit(justCreated: created) { rows in
                 rows.append(NutritionItem(label: String(localized: "Added"), minuteOfDay: minute, recipeId: recipeId))
                 rows.sort { ($0.minuteOfDay ?? 0) < ($1.minuteOfDay ?? 0) }
             }
         }
+    }
+
+    /// Minute of `day` an added row is stamped with: now on today; on a past day (logging after midnight),
+    /// the minutes since that day began, capped at its last minute, so it sorts after the day's meals.
+    static func addedMinute(day: String, now: Date = Date(), calendar: Calendar = .current) -> Int {
+        guard let start = NutritionHistory.date(day) else { return 0 }
+        let minutes = Int(now.timeIntervalSince(calendar.startOfDay(for: start)) / 60)
+        return min(max(minutes, 0), 24 * 60 - 1)
     }
 
     private func edit(justCreated: Set<String> = [], _ change: @escaping (inout [NutritionItem]) -> Void) async {

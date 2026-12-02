@@ -66,6 +66,17 @@ final class CustomNutritionBalanceTests: XCTestCase {
         XCTAssertEqual(NutritionBalance.workoutActive([.init(energyKcal: 10, durationS: 3_600)], rmr: 1217), 0)
     }
 
+    func testFoodAddedToAPastDayLandsAtItsEnd() {
+        let cal = Calendar.current
+        let day = NutritionHistory.date("2026-12-02")!
+        // Today: the clock time.
+        let tenThirty = cal.date(byAdding: .minute, value: 10 * 60 + 30, to: day)!
+        XCTAssertEqual(NutritionDayEditor.addedMinute(day: "2026-12-02", now: tenThirty), 630)
+        // 00:40 the next morning, logged on the 2nd: its last minute, after every meal that day.
+        let afterMidnight = cal.date(byAdding: .minute, value: 24 * 60 + 40, to: day)!
+        XCTAssertEqual(NutritionDayEditor.addedMinute(day: "2026-12-02", now: afterMidnight), 1439)
+    }
+
     func testToGoAndTheTrimSuggestion() {
         let day = NutritionDay(day: "d", state: .standard, items: slots)
         let b = NutritionBalance.make(day: day, standardSlots: slots, recipes: recipes, appleActiveKcal: 0,

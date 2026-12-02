@@ -12,6 +12,9 @@ import WhoopStore
 struct NutritionTodayCard: View {
     /// On Today the card opens the Nutrition screen; on that screen it doesn't link to itself.
     var linksToScreen = true
+    /// The day to show (yyyy-MM-dd); nil is today. Today passes the day it is showing, so a past day (or the
+    /// small hours before Today rolls over at 04:00) shows that day's food and burn.
+    var day: String? = nil
     @EnvironmentObject private var repo: Repository
     @AppStorage(NutritionPrefs.enabledKey) private var enabled = false
     @ObservedObject private var changes = NutritionChanges.shared
@@ -38,7 +41,7 @@ struct NutritionTodayCard: View {
                 Color.clear.frame(height: 0)
                 if let snapshot {
                     if linksToScreen {
-                        NavigationLink { NutritionView() } label: {
+                        NavigationLink { NutritionView(day: day) } label: {
                             NoopCard(tint: StrandPalette.metricAmber) { content(snapshot) }
                         }
                         .buttonStyle(.plain)
@@ -47,7 +50,7 @@ struct NutritionTodayCard: View {
                     }
                 }
             }
-            .task(id: "\(repo.refreshSeq)-\(changes.seq)") { snapshot = await Self.load(repo) }
+            .task(id: "\(repo.refreshSeq)-\(changes.seq)-\(day ?? "")") { snapshot = await Self.load(repo, day: day) }
         }
     }
 
@@ -62,6 +65,9 @@ struct NutritionTodayCard: View {
             HStack(spacing: NoopMetrics.space2) {
                 Image(systemName: "fork.knife").foregroundStyle(StrandPalette.metricAmber)
                 Text("Nutrition").font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
+                if let label = Self.pastDayLabel(day) {
+                    Text(label).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                }
                 Spacer()
                 Text(Self.signed(Double(eq.total))).font(StrandFont.headline).monospacedDigit()
                     .foregroundStyle(NutritionBand.of(offPlan: Double(eq.total), target: b.targetBalance).color)
@@ -144,28 +150,37 @@ struct NutritionTodayCard: View {
 
     // MARK: Loading
 
-    static func load(_ repo: Repository) async -> Snapshot? {
+    /// "Tue 2 Dec" for a day other than today, nil for today.
+    static func pastDayLabel(_ day: String?) -> String? {
+        guard let day, day != Repository.localDayKey(Date()), let date = NutritionHistory.date(day) else { return nil }
+        return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    }
+
+    /// The card for `day` (nil = today): that day's balance and the Mon–Sun week up to it.
+    static func load(_ repo: Repository, day: String? = nil) async -> Snapshot? {
         let now = Date()
         let todayKey = Repository.localDayKey(now)
-        let mondayKey = Repository.localDayKey(NutritionHistory.monday(of: now))
-        guard let loaded = await NutritionHistory.load(repo, from: mondayKey, to: todayKey, now: now) else { return nil }
+        let key = min(day ?? todayKey, todayKey)
+        let dayDate = NutritionHistory.date(key) ?? now
+        let mondayKey = Repository.localDayKey(NutritionHistory.monday(of: dayDate))
+        guard let loaded = await NutritionHistory.load(repo, from: mondayKey, to: key, now: now) else { return nil }
         let week = loaded.days.reduce(0) { $0 + $1.balance.balance }
-        let today = loaded.days.first { $0.isToday }
+        let shown = loaded.days.first { $0.day == key }
         let balance: NutritionBalance
-        if let today {
-            balance = today.balance
+        if let shown {
+            balance = shown.balance
         } else {
-            // Untracked or before the first standard: nothing in, the burn so far out.
+            // Untracked or before the first standard: nothing in, the burn (so far, for today) out.
             guard let store = await repo.nutritionStore() else { return nil }
-            let strap = await repo.dailyMetrics(fromDay: todayKey, toDay: todayKey).first?.activeKcalEst
-            let apple = (try? await store.appleDaily(deviceId: "apple-health", from: todayKey, to: todayKey))?.first?.activeKcal
-            let elapsed = now.timeIntervalSince(Calendar.current.startOfDay(for: now)) / 86_400
-            let workouts = await NutritionHistory.strapWorkouts(repo, from: todayKey, now: now)[todayKey] ?? []
+            let strap = await repo.dailyMetrics(fromDay: key, toDay: key).first?.activeKcalEst
+            let apple = (try? await store.appleDaily(deviceId: "apple-health", from: key, to: key))?.first?.activeKcal
+            let elapsed = key == todayKey ? now.timeIntervalSince(Calendar.current.startOfDay(for: now)) / 86_400 : 1
+            let workouts = await NutritionHistory.strapWorkouts(repo, from: key, now: now)[key] ?? []
             balance = NutritionBalance.make(
-                day: NutritionDay(day: todayKey, state: .none, items: []), standardSlots: [], recipes: loaded.recipes,
+                day: NutritionDay(day: key, state: .none, items: []), standardSlots: [], recipes: loaded.recipes,
                 appleActiveKcal: apple, strapDayKcal: strap, dayFraction: elapsed, strapWorkouts: workouts)
         }
-        let trim = today.flatMap { NutritionBalance.trimSuggestion(items: $0.items, recipes: loaded.recipes, need: balance.toGo) }
+        let trim = shown.flatMap { NutritionBalance.trimSuggestion(items: $0.items, recipes: loaded.recipes, need: balance.toGo) }
         return Snapshot(balance: balance, trim: trim.map { ($0.name, $0.saves) }, weekBalance: week,
                         weekTarget: Double(NutritionPlan.targetBalance) * 7, hasStandard: loaded.hasStandard)
     }

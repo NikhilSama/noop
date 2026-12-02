@@ -371,7 +371,9 @@ struct LiquidTodayView: View {
                             heroCard
                             if chargeLegacyRRGap { ChargeLegacyRRGapNote() }
                             // nikhil/custom: calories in vs out (self-hides unless Nutrition is on).
-                            if selectedDayOffset == 0 { NutritionTodayCard() }
+                            // The day this screen shows, so a past day, or the small hours before the
+                            // 04:00 rollover, shows (and opens to) that day's food.
+                            NutritionTodayCard(day: Repository.localDayKey(selectedLogicalDay))
                         // nikhil/custom: this slot now starts a regular workout (Strand/Custom/TodayWorkoutStartRow).
                         case .liveSession: if liveSessionsBeta { TodayWorkoutStartRow(cardOpacity: cardOpacity) }
                         case .synthesis: synthesisSection

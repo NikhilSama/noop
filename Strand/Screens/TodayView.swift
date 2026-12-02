@@ -1942,8 +1942,8 @@ struct TodayView: View {
         switch section {
         case .hero:
             classicHeroSection
-            // nikhil/custom: calories in vs out (self-hides unless Nutrition is on).
-            NutritionTodayCard()
+            // nikhil/custom: calories in vs out (self-hides unless Nutrition is on), for the day on screen.
+            NutritionTodayCard(day: Repository.localDayKey(selectedLogicalDay))
         case .liveSession:
             if liveSessionsBeta { liveSessionStartSection }
         case .synthesis:

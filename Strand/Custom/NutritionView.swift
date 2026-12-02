@@ -5,12 +5,17 @@ import WhoopStore
 // nikhil/custom — the Nutrition screen: today's bars and food, the evening top-up, and the way into the
 // standard day, the recipes and the plan's numbers.
 struct NutritionView: View {
+    /// The day to open on (yyyy-MM-dd); nil is today. Today's card passes the day it is showing.
+    var day: String? = nil
     @EnvironmentObject private var repo: Repository
     @ObservedObject private var changes = NutritionChanges.shared
     @State private var snapshot: NutritionTodayCard.Snapshot?
     @State private var topUps: [NutritionRecipe] = []
     @State private var showPlan = false
     @State private var tab: Tab = .today
+    /// Days back from today on the Today tab: food eaten (or logged) after midnight goes on yesterday.
+    @State private var daysBack = 0
+    @State private var openedOnDay = false
 
     /// Today edits the day; Trends looks back over weeks and months.
     enum Tab: String, CaseIterable, Identifiable {
@@ -20,6 +25,15 @@ struct NutritionView: View {
     }
 
     private var todayKey: String { Repository.localDayKey(Date()) }
+    /// The day the Today tab shows and edits.
+    private var dayKey: String {
+        guard daysBack > 0, let today = NutritionHistory.date(todayKey),
+              let d = Calendar.current.date(byAdding: .day, value: -daysBack, to: today) else { return todayKey }
+        return Repository.localDayKey(d)
+    }
+    private var isToday: Bool { dayKey == todayKey }
+    /// How far back the day arrows go.
+    static let maxDaysBack = 7
 
     var body: some View {
         ScrollView {
@@ -36,14 +50,24 @@ struct NutritionView: View {
         .background(StrandPalette.surfaceBase.ignoresSafeArea())
         .navigationTitle("Nutrition")
         .task(id: changes.seq) { await reloadTopUps() }
+        .onAppear {
+            // Open on the day Today was showing, once; the arrows move from there.
+            guard !openedOnDay else { return }
+            openedOnDay = true
+            if let day, let d = NutritionHistory.date(day), let t = NutritionHistory.date(todayKey) {
+                let back = Calendar.current.dateComponents([.day], from: d, to: t).day ?? 0
+                daysBack = min(max(back, 0), Self.maxDaysBack)
+            }
+        }
         .sheet(isPresented: $showPlan) { NutritionPlanSheet() }
     }
 
     @ViewBuilder private var todayTab: some View {
-        NutritionTodayCard(linksToScreen: false)
-        section("Macros") { NutritionMacroRings() }
-        section("Today's food") { NutritionDayEditor(mode: .day(todayKey)) }
-        topUpSection
+        dayPicker
+        NutritionTodayCard(linksToScreen: false, day: dayKey)
+        section("Macros") { NutritionMacroRings(day: dayKey) }
+        section(isToday ? "Today's food" : "Food") { NutritionDayEditor(mode: .day(dayKey)) }
+        if isToday { topUpSection }
         section("More") {
             VStack(alignment: .leading, spacing: 0) {
                 NavigationLink { NutritionStandardView() } label: { linkRow("Standard day", "calendar") }
@@ -54,6 +78,29 @@ struct NutritionView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    /// ‹ Today › — step back to add what was eaten after midnight to the day it belongs to.
+    private var dayPicker: some View {
+        HStack {
+            Button { daysBack = min(daysBack + 1, Self.maxDaysBack) } label: {
+                Image(systemName: "chevron.left").frame(width: 32, height: 32)
+            }
+            .disabled(daysBack >= Self.maxDaysBack)
+            .accessibilityLabel("Previous day")
+            Spacer()
+            Text(isToday ? String(localized: "Today")
+                         : (NutritionTodayCard.pastDayLabel(dayKey) ?? dayKey))
+                .font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
+            Spacer()
+            Button { daysBack = max(daysBack - 1, 0) } label: {
+                Image(systemName: "chevron.right").frame(width: 32, height: 32)
+            }
+            .disabled(isToday)
+            .accessibilityLabel("Next day")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(StrandPalette.accent)
     }
 
     // MARK: Evening top-up

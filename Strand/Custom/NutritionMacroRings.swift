@@ -7,6 +7,8 @@ import WhoopStore
 // A ring fills toward its target in the accent colour, then reads green once a min is reached or an aim
 // landed; a max goes yellow from 85 % and red past it. Under them, "What should I eat?" opens the advice.
 struct NutritionMacroRings: View {
+    /// The day whose food the rings total (yyyy-MM-dd); nil is today.
+    var day: String? = nil
     @EnvironmentObject private var repo: Repository
     @EnvironmentObject private var coach: AICoachEngine
     @ObservedObject private var changes = NutritionChanges.shared
@@ -29,12 +31,12 @@ struct NutritionMacroRings: View {
                     .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
             }
         }
-        .task(id: changes.seq) { await reload() }
+        .task(id: "\(changes.seq)-\(day ?? "")") { await reload() }
         .sheet(isPresented: $asking) { NutritionAdviceSheet().environmentObject(repo).environmentObject(coach) }
     }
 
     private func reload() async {
-        let day = await repo.nutritionDay(Repository.localDayKey(Date()))
+        let day = await repo.nutritionDay(self.day ?? Repository.localDayKey(Date()))
         let recipes = await repo.nutritionRecipeList()
         totals = NutritionMacro.totals(day.state == .untracked ? [] : day.items, recipes: recipes)
     }
