@@ -160,9 +160,10 @@ struct NutritionTodayCard: View {
             let strap = await repo.dailyMetrics(fromDay: todayKey, toDay: todayKey).first?.activeKcalEst
             let apple = (try? await store.appleDaily(deviceId: "apple-health", from: todayKey, to: todayKey))?.first?.activeKcal
             let elapsed = now.timeIntervalSince(Calendar.current.startOfDay(for: now)) / 86_400
+            let workouts = await NutritionHistory.strapWorkouts(repo, from: todayKey, now: now)[todayKey] ?? []
             balance = NutritionBalance.make(
                 day: NutritionDay(day: todayKey, state: .none, items: []), standardSlots: [], recipes: loaded.recipes,
-                appleActiveKcal: apple, strapDayKcal: strap, dayFraction: elapsed)
+                appleActiveKcal: apple, strapDayKcal: strap, dayFraction: elapsed, strapWorkouts: workouts)
         }
         let trim = today.flatMap { NutritionBalance.trimSuggestion(items: $0.items, recipes: loaded.recipes, need: balance.toGo) }
         return Snapshot(balance: balance, trim: trim.map { ($0.name, $0.saves) }, weekBalance: week,

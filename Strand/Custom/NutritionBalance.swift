@@ -71,6 +71,7 @@ struct NutritionBalance: Equatable {
     /// rows keep those ids when it is edited, so a swapped row still counts as standard).
     static func make(day: NutritionDay, standardSlots: [NutritionItem], recipes: [String: NutritionRecipe],
                      appleActiveKcal: Double?, strapDayKcal: Double?, dayFraction: Double,
+                     strapWorkouts: [StrapWorkout] = [],
                      rmr: Double = Double(NutritionPlan.rmrKcal), tefPercent: Double = Double(NutritionPlan.tefPercent),
                      target: Double = Double(NutritionPlan.targetBalance)) -> NutritionBalance {
         let ids = Set(standardSlots.map(\.id))
@@ -82,14 +83,43 @@ struct NutritionBalance: Equatable {
         return NutritionBalance(
             standardKcal: standard, extraKcal: extra, fullStandardKcal: kcal(standardSlots),
             rmrKcal: rmr, tefKcal: (standard + extra) * tefPercent / 100,
-            activeKcal: active(apple: appleActiveKcal, strapDay: strapDayKcal, rmr: rmr, dayFraction: dayFraction),
+            activeKcal: active(apple: appleActiveKcal, strapDay: strapDayKcal, rmr: rmr, dayFraction: dayFraction,
+                               strapWorkoutActive: workoutActive(strapWorkouts, rmr: rmr)),
             targetBalance: target)
     }
 
-    /// The active energy so far: the average of Apple's and the strap's (whole-day energy less the resting
-    /// burn accrued over `dayFraction` of the day), whichever exist.
-    static func active(apple: Double?, strapDay: Double?, rmr: Double, dayFraction: Double) -> Double {
-        let strap = strapDay.map { max(0, $0 - rmr * min(max(dayFraction, 0), 1)) }
+    /// A workout the STRAP measured (a Lift Log session, a manual or detected one): its HR-derived gross
+    /// energy over its duration. Apple Health workouts are left out: their energy is already in Apple's
+    /// active total.
+    struct StrapWorkout: Equatable {
+        var energyKcal: Double
+        var durationS: Double
+    }
+
+    /// Strap workouts' ACTIVE energy: gross energy less the resting burn over the same minutes.
+    static func workoutActive(_ workouts: [StrapWorkout], rmr: Double) -> Double {
+        workouts.reduce(0) { $0 + max(0, $1.energyKcal - rmr * $1.durationS / 86_400) }
+    }
+
+    /// Below this share of the strap's active energy, Apple's figure is taken to mean the Watch was not
+    /// worn (an iPhone alone records almost no active energy) rather than a second measurement.
+    static let appleMissingShare = 0.25
+    /// The strap must show at least this much active energy before a low Apple figure is called missing,
+    /// so a quiet morning (both near zero) still averages.
+    static let appleMissingFloorKcal = 150.0
+
+    /// The active energy so far: the average of Apple's and the strap's, whichever exist. The strap's is the
+    /// larger of its whole-day energy less the resting burn accrued over `dayFraction` of the day, and its
+    /// workouts' active energy. The whole-day estimate only counts heart rate above 50% of reserve as
+    /// active, so a lifting session (HR mostly below that) all but vanishes from it; the workout's own
+    /// estimate keeps it. On a day the Watch stayed off, Apple's near-zero figure is dropped and the strap
+    /// stands alone instead of halving the day.
+    static func active(apple: Double?, strapDay: Double?, rmr: Double, dayFraction: Double,
+                       strapWorkoutActive: Double = 0) -> Double {
+        let dayStrap = strapDay.map { max(0, $0 - rmr * min(max(dayFraction, 0), 1)) }
+        let strap: Double? = strapWorkoutActive > 0 ? max(dayStrap ?? 0, strapWorkoutActive) : dayStrap
+        var apple = apple
+        if let a = apple, let s = strap, s >= appleMissingFloorKcal, a < appleMissingShare * s { apple = nil }
         let values = [apple, strap].compactMap { $0 }
         return values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
     }

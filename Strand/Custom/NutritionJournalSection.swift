@@ -65,8 +65,9 @@ extension Repository {
         let apple = (try? await store.appleDaily(deviceId: "apple-health", from: key, to: key))?.first?.activeKcal
         let isToday = key == Repository.localDayKey(Date())
         let elapsed = Date().timeIntervalSince(Calendar.current.startOfDay(for: Date())) / 86_400
+        let workouts = await NutritionHistory.strapWorkouts(self, from: key)[key] ?? []
         return NutritionBalance.make(day: day, standardSlots: slots, recipes: recipes, appleActiveKcal: apple,
-                                     strapDayKcal: strap, dayFraction: isToday ? elapsed : 1)
+                                     strapDayKcal: strap, dayFraction: isToday ? elapsed : 1, strapWorkouts: workouts)
     }
 
     /// Lock every day from a week back up to two days ago that has food and no lock yet: a day whose

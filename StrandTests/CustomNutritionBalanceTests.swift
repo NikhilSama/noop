@@ -45,6 +45,27 @@ final class CustomNutritionBalanceTests: XCTestCase {
         XCTAssertEqual(NutritionBalance.active(apple: nil, strapDay: nil, rmr: 1217, dayFraction: 1), 0)
     }
 
+    func testAStrapWorkoutCountsItsActivePartWhenTheDayEstimateMissesIt() {
+        // 2 Dec 2026: an 80-min lift at ~98 bpm, 511 kcal gross from the strap, while the whole-day estimate
+        // (HR gate at 50% of reserve) left ~0 active. Workout active = 511 − 1,217 × 4,800 / 86,400 ≈ 443.4.
+        let lift = NutritionBalance.workoutActive([.init(energyKcal: 511, durationS: 4_800)], rmr: 1217)
+        XCTAssertEqual(lift, 511 - 1217.0 * 4800 / 86_400, accuracy: 0.001)
+        // No Watch: Apple's 7.9 kcal is under a quarter of the strap's, so it is dropped, not averaged in.
+        XCTAssertEqual(NutritionBalance.active(apple: 7.9, strapDay: 1088, rmr: 1217, dayFraction: 0.8,
+                                               strapWorkoutActive: lift), lift, accuracy: 0.001)
+        // Watch worn: Apple (which includes the lift) still averages with the strap.
+        XCTAssertEqual(NutritionBalance.active(apple: 900, strapDay: 1088, rmr: 1217, dayFraction: 0.8,
+                                               strapWorkoutActive: lift), (900 + lift) / 2, accuracy: 0.001)
+        // A quiet morning, both near zero: Apple is never called missing below the floor.
+        XCTAssertEqual(NutritionBalance.active(apple: 5, strapDay: 400, rmr: 1217, dayFraction: 0.3), (5 + 34.9) / 2,
+                       accuracy: 0.001)
+        // The day estimate wins when it is the larger.
+        XCTAssertEqual(NutritionBalance.active(apple: nil, strapDay: 2000, rmr: 1217, dayFraction: 1,
+                                               strapWorkoutActive: 300), 783, accuracy: 0.001)
+        // A workout shorter than nothing's resting burn never goes negative.
+        XCTAssertEqual(NutritionBalance.workoutActive([.init(energyKcal: 10, durationS: 3_600)], rmr: 1217), 0)
+    }
+
     func testToGoAndTheTrimSuggestion() {
         let day = NutritionDay(day: "d", state: .standard, items: slots)
         let b = NutritionBalance.make(day: day, standardSlots: slots, recipes: recipes, appleActiveKcal: 0,

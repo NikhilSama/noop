@@ -33,17 +33,43 @@ enum NutritionHistory {
         let strapByDay = Dictionary(metrics.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, _ in a })
         let appleByDay = Dictionary(apple.map { ($0.day, $0.activeKcal) }, uniquingKeysWith: { a, _ in a })
         let elapsed = now.timeIntervalSince(Calendar.current.startOfDay(for: now)) / 86_400
+        let workoutsByDay = await strapWorkouts(repo, from: from, now: now)
 
         let out = days.filter { $0.state == .standard || $0.state == .edited }.map { day -> Day in
             let slots = NutritionResolve.standardSlots(on: day.day, versions: versions) ?? []
             let b = NutritionBalance.make(day: day, standardSlots: slots, recipes: recipes,
                                           appleActiveKcal: appleByDay[day.day] ?? nil,
                                           strapDayKcal: strapByDay[day.day] ?? nil,
-                                          dayFraction: day.day == todayKey ? elapsed : 1)
+                                          dayFraction: day.day == todayKey ? elapsed : 1,
+                                          strapWorkouts: workoutsByDay[day.day] ?? [])
             return Day(day: day.day, balance: b, macros: NutritionMacro.totals(day.items, recipes: recipes),
                        items: day.items, isToday: day.day == todayKey)
         }
         return Loaded(days: out, recipes: recipes, hasStandard: !versions.isEmpty)
+    }
+
+    /// The strap-measured workouts (Lift Log / manual, WHOOP-imported, detected) with an energy figure, by the
+    /// local day they started, from `from` through `now`. Read from the same deduped, dismissal-filtered list
+    /// the Workouts screen shows, so a session the Watch also recorded collapses to one row; an Apple Health
+    /// row is left out because its energy is already in Apple's active total.
+    static func strapWorkouts(_ repo: Repository, from: String, now: Date = Date())
+        async -> [String: [NutritionBalance.StrapWorkout]] {
+        let start = date(from) ?? now
+        let days = max(1, Int(now.timeIntervalSince(start) / 86_400) + 2)
+        let rows = await repo.workoutRows(days: days)
+        let nowTs = Int(now.timeIntervalSince1970)
+        var out: [String: [NutritionBalance.StrapWorkout]] = [:]
+        for row in rows {
+            switch WorkoutSource.classify(row.source) {
+            case .manual, .whoop, .detected: break
+            default: continue
+            }
+            guard let kcal = row.energyKcal, kcal > 0, row.endTs > row.startTs, row.startTs <= nowTs else { continue }
+            let day = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
+            guard day >= from else { continue }
+            out[day, default: []].append(.init(energyKcal: kcal, durationS: Double(row.endTs - row.startTs)))
+        }
+        return out
     }
 
     /// The Monday on or before `date` (the vault's ledger week, whatever the locale).
