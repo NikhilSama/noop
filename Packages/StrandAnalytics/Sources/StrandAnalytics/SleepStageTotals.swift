@@ -509,6 +509,46 @@ public enum SleepStageTotals {
         return .longest
     }
 
+    /// Pairs each user-edited sleep row with the detected block it is a twin of, as `edit startTs →
+    /// detected startTs`. An edit keeps its key when a detected block starts on exactly the same second;
+    /// otherwise it takes the unclaimed detected block it overlaps the most (ties to the earlier block).
+    /// An edit that overlaps nothing maps to itself and stays a twinless manual block (a hand-logged nap).
+    ///
+    /// Why overlap and not only the exact start: every pass re-detects the night, and its onset drifts as
+    /// more raw data arrives (or as the detector reads an earlier rest as sleep). The edited row keeps the
+    /// startTs of the detection it was made against, so an exact-key match then misses, the edit lands as
+    /// a separate "manual" block beside its own re-detected night, and the main-night pick takes the longer
+    /// detected one. The user's corrected night silently stops counting (a 1:20 → 9:29 edit read 9 h 57 m
+    /// because the re-detection started at 22:20). The persistence side already guards this drift by
+    /// overlap; this brings the day total in line. Each detected block is claimed by at most one edit, and
+    /// exact-start matches claim first. Kotlin twin: `SleepStageTotals.editTwinStarts`.
+    public static func editTwinStarts(edits: [(startTs: Int, endTs: Int)],
+                                      detected: [(startTs: Int, endTs: Int)]) -> [Int: Int] {
+        var out: [Int: Int] = [:]
+        var claimed = Set<Int>()
+        let detectedStarts = Set(detected.map(\.startTs))
+        let sortedEdits = edits.sorted { $0.startTs < $1.startTs }
+        for e in sortedEdits where detectedStarts.contains(e.startTs) {
+            out[e.startTs] = e.startTs
+            claimed.insert(e.startTs)
+        }
+        let sortedDetected = detected.sorted { $0.startTs < $1.startTs }
+        for e in sortedEdits where out[e.startTs] == nil {
+            var best: (start: Int, overlap: Int)?
+            for d in sortedDetected where !claimed.contains(d.startTs) {
+                let overlap = min(e.endTs, d.endTs) - max(e.startTs, d.startTs)
+                if overlap > 0, overlap > (best?.overlap ?? 0) { best = (d.startTs, overlap) }
+            }
+            if let best {
+                out[e.startTs] = best.start
+                claimed.insert(best.start)
+            } else {
+                out[e.startTs] = e.startTs
+            }
+        }
+        return out
+    }
+
     /// The night's daily sleep aggregate, substituting any USER-EDITED block for its detected twin
     /// before summing, then UNIONING in any user-added block that has no detected twin. `detected` is
     /// the auto-detected blocks (their stable startTs + stages); `edited` maps a block's startTs → its

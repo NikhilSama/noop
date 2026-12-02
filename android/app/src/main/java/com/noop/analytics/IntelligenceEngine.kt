@@ -2628,8 +2628,14 @@ object IntelligenceEngine {
         computedId: String,
         metricRows: MutableList<MetricSeriesRow>,
     ): DailyMetric {
-        val editsByStart = edits.associate { it.startTs to it.stagesJSON }
-        val onsetByStart = edits.associate { it.startTs to it.effectiveStartTs }
+        // Re-key each edit onto the detected block it overlaps, so a night whose detected onset drifted
+        // since the edit still has its edit substituted rather than counted beside it. Twin of Swift.
+        val twins = SleepStageTotals.editTwinStarts(
+            edits.map { it.startTs to it.endTs },
+            result.sleepSessions.map { it.start to it.end },
+        )
+        val editsByStart = edits.associate { (twins[it.startTs] ?: it.startTs) to it.stagesJSON }
+        val onsetByStart = edits.associate { (twins[it.startTs] ?: it.startTs) to it.effectiveStartTs }
         val edited = sleepEditedDaily(
             result.daily, result.sleepSessions, editsByStart, onsetByStart,
             tzOffsetSeconds, habitualMidsleepSec,

@@ -3386,9 +3386,16 @@ final class IntelligenceEngine: ObservableObject {
     }
 
     private func sleepEditedDaily(_ daily: DailyMetric, detected: [CachedSleepSession],
-                                 editsByStart: [Int: CachedSleepSession],
+                                 editsByStart storedEdits: [Int: CachedSleepSession],
                                  habitualMidsleepSec: Int?) -> DailyMetric {
-        guard !editsByStart.isEmpty else { return daily }
+        guard !storedEdits.isEmpty else { return daily }
+        // Re-key each edit onto the detected block it overlaps, so a night whose detected onset drifted
+        // since the edit still has its edit substituted rather than counted beside it.
+        let twins = SleepStageTotals.editTwinStarts(
+            edits: storedEdits.values.map { (startTs: $0.startTs, endTs: $0.endTs) },
+            detected: detected.map { (startTs: $0.startTs, endTs: $0.endTs) })
+        var editsByStart: [Int: CachedSleepSession] = [:]
+        for (start, edit) in storedEdits { editsByStart[twins[start] ?? start] = edit }
         let detectedTuples = detected.map { (startTs: $0.startTs, stagesJSON: $0.stagesJSON) }
         let editedStages = editsByStart.mapValues { $0.stagesJSON }
         // A hand-logged nap is a userEdited row with NO detected twin , it would never be

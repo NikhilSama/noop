@@ -480,6 +480,52 @@ object SleepStageTotals {
         return gap.toDouble()
     }
 
+    /**
+     * Pairs each user-edited sleep row with the detected block it is a twin of, as `edit startTs →
+     * detected startTs`. An edit keeps its key when a detected block starts on exactly the same second;
+     * otherwise it takes the unclaimed detected block it overlaps the most (ties to the earlier block). An
+     * edit that overlaps nothing maps to itself and stays a twinless manual block (a hand-logged nap).
+     *
+     * Every pass re-detects the night and its onset drifts, while the edited row keeps the startTs of the
+     * detection it was made against. Matched on the exact key alone, the edit then rode beside its own
+     * re-detected night as a "manual" block and the longer detection won the main-night pick, so the
+     * corrected night stopped counting. Exact-start matches claim first; each detected block is claimed by
+     * at most one edit. Byte-identical twin of Swift `SleepStageTotals.editTwinStarts`.
+     */
+    fun editTwinStarts(edits: List<Pair<Long, Long>>, detected: List<Pair<Long, Long>>): Map<Long, Long> {
+        val out = LinkedHashMap<Long, Long>()
+        val claimed = HashSet<Long>()
+        val detectedStarts = detected.map { it.first }.toHashSet()
+        val sortedEdits = edits.sortedBy { it.first }
+        for (e in sortedEdits) {
+            if (e.first in detectedStarts) {
+                out[e.first] = e.first
+                claimed.add(e.first)
+            }
+        }
+        val sortedDetected = detected.sortedBy { it.first }
+        for (e in sortedEdits) {
+            if (out.containsKey(e.first)) continue
+            var bestStart: Long? = null
+            var bestOverlap = 0L
+            for (d in sortedDetected) {
+                if (d.first in claimed) continue
+                val overlap = minOf(e.second, d.second) - maxOf(e.first, d.first)
+                if (overlap > 0 && overlap > bestOverlap) {
+                    bestStart = d.first
+                    bestOverlap = overlap
+                }
+            }
+            if (bestStart != null) {
+                out[e.first] = bestStart
+                claimed.add(bestStart)
+            } else {
+                out[e.first] = e.first
+            }
+        }
+        return out
+    }
+
     /** Result of [dailyAggregateHonoringEdits]: the aggregate plus whether an edit actually applied. */
     data class HonoredAggregate(val sleep: DailySleep, val editApplied: Boolean)
 
