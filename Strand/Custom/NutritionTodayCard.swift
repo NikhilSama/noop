@@ -172,7 +172,7 @@ struct NutritionTodayCard: View {
         } else {
             // Untracked or before the first standard: nothing in, the burn (so far, for today) out.
             guard let store = await repo.nutritionStore() else { return nil }
-            let strap = await repo.dailyMetrics(fromDay: key, toDay: key).first?.activeKcalEst
+            let strap = await repo.mergedDailyMetrics(fromDay: key, toDay: key).first?.activeKcalEst
             let apple = (try? await store.appleDaily(deviceId: "apple-health", from: key, to: key))?.first?.activeKcal
             let elapsed = key == todayKey ? NutritionHistory.strapCoverage(now: now) : 1
             let workouts = await NutritionHistory.strapWorkouts(repo, from: key, now: now)[key] ?? []

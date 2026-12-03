@@ -1187,6 +1187,15 @@ final class Repository: ObservableObject {
         return await unionDailyMetrics(store: store, from: fromDay, to: toDay)
     }
 
+    /// nikhil/custom: imported rows merged over this app's computed ("-noop") rows, imports winning
+    /// field by field as on the dashboard. `dailyMetrics(fromDay:toDay:)` reads imports alone, so a day
+    /// the strap was only scored here (every day without a WHOOP export) has no energy figure there.
+    func mergedDailyMetrics(fromDay: String, toDay: String) async -> [DailyMetric] {
+        guard let store = await ensureStore() else { return [] }
+        return Self.mergeDaily(imported: await unionDailyMetrics(store: store, from: fromDay, to: toDay),
+                               computed: await unionComputedDailyMetrics(store: store, from: fromDay, to: toDay))
+    }
+
     /// #856: the same dedup over an EXPLICIT id list, so a workout's zone minutes bin the rows its own
     /// recording strap banked rather than the day-level active ∪ canonical. Order is precedence.
     func hrSamples(deviceIds: [String], from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {

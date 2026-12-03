@@ -28,7 +28,7 @@ enum NutritionHistory {
         let recipes = (try? await store.nutritionRecipes()) ?? [:]
         let versions = (try? await store.nutritionStandardVersions()) ?? []
         let days = await repo.nutritionDays(from: from, to: to)
-        let metrics = await repo.dailyMetrics(fromDay: from, toDay: to)
+        let metrics = await repo.mergedDailyMetrics(fromDay: from, toDay: to)
         let apple = (try? await store.appleDaily(deviceId: "apple-health", from: from, to: to)) ?? []
         let strapByDay = Dictionary(metrics.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, _ in a })
         let appleByDay = Dictionary(apple.map { ($0.day, $0.activeKcal) }, uniquingKeysWith: { a, _ in a })

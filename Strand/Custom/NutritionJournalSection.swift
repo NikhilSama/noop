@@ -61,10 +61,10 @@ extension Repository {
         guard day.state == .standard || day.state == .edited else { return nil }
         let recipes = (try? await store.nutritionRecipes()) ?? [:]
         let slots = await nutritionStandardSlots(on: key)
-        let strap = await dailyMetrics(fromDay: key, toDay: key).first?.activeKcalEst
+        let strap = await mergedDailyMetrics(fromDay: key, toDay: key).first?.activeKcalEst
         let apple = (try? await store.appleDaily(deviceId: "apple-health", from: key, to: key))?.first?.activeKcal
         let isToday = key == Repository.localDayKey(Date())
-        let elapsed = Date().timeIntervalSince(Calendar.current.startOfDay(for: Date())) / 86_400
+        let elapsed = NutritionHistory.strapCoverage(now: Date())
         let workouts = await NutritionHistory.strapWorkouts(self, from: key)[key] ?? []
         return NutritionBalance.make(day: day, standardSlots: slots, recipes: recipes, appleActiveKcal: apple,
                                      strapDayKcal: strap, dayFraction: isToday ? elapsed : 1, strapWorkouts: workouts)
