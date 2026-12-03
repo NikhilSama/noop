@@ -172,10 +172,21 @@ struct NutritionDayEditor: View {
             }
         } else {
             let minute = Self.addedMinute(day: dayKey)
-            await edit(justCreated: created) { rows in
-                rows.append(NutritionItem(label: String(localized: "Added"), minuteOfDay: minute, recipeId: recipeId))
-                rows.sort { ($0.minuteOfDay ?? 0) < ($1.minuteOfDay ?? 0) }
-            }
+            await edit(justCreated: created) { rows in Self.appendAdded(&rows, recipeId: recipeId, minute: minute) }
+        }
+    }
+
+    /// An added row, stamped `minute`, placed in time order among the day's rows.
+    static func appendAdded(_ rows: inout [NutritionItem], recipeId: String, minute: Int) {
+        rows.append(NutritionItem(label: String(localized: "Added"), minuteOfDay: minute, recipeId: recipeId))
+        rows.sort { ($0.minuteOfDay ?? 0) < ($1.minuteOfDay ?? 0) }
+    }
+
+    /// Add food to `day` from outside the editor (the Today card's +), the same row Add food makes here.
+    static func addFood(_ repo: Repository, day: String, recipeId: String, justCreated: Bool) async {
+        let minute = addedMinute(day: day)
+        await repo.editNutritionDay(day, justCreated: justCreated ? [recipeId] : []) { rows in
+            appendAdded(&rows, recipeId: recipeId, minute: minute)
         }
     }
 

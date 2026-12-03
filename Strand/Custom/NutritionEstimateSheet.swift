@@ -28,7 +28,7 @@ struct NutritionEstimateSheet: View {
     @State private var working = false
     @State private var error: String?
     @State private var editingPart: Int?
-    /// The camera is up (iOS: photos are taken, not picked from the library).
+    /// The camera is up.
     @State private var shooting = false
 
     var body: some View {
@@ -91,7 +91,7 @@ struct NutritionEstimateSheet: View {
 
     private var inputSection: some View {
         VStack(alignment: .leading, spacing: NoopMetrics.space3) {
-            Text("Describe it, paste a recipe, or take photos of the plate or the nutrition label.")
+            Text("Describe it, paste a recipe, or add photos of the plate or the nutrition label.")
                 .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextEditor(text: $text)
@@ -100,19 +100,20 @@ struct NutritionEstimateSheet: View {
                 .padding(6)
                 .background(NoopPanelSurface(cornerRadius: 12))
             HStack(spacing: NoopMetrics.space3) {
+                // Up to four photos, from the camera or the library, in any mix. A camera shot is never saved
+                // to the library.
                 #if os(iOS)
-                // Photos come from the camera, up to four, and are never saved to the library.
                 Button { shooting = true } label: {
                     Label(photos.isEmpty ? "Take photo" : "Take another", systemImage: "camera")
                 }
                 .buttonStyle(NoopButtonStyle(.secondary))
                 .disabled(!NutritionCamera.isAvailable || photos.count >= 4)
-                #else
-                PhotosPicker(selection: $photoItems, maxSelectionCount: 4, matching: .images) {
-                    Label(photos.isEmpty ? "Add photos" : "Change photos", systemImage: "photo.on.rectangle")
+                #endif
+                PhotosPicker(selection: $photoItems, maxSelectionCount: max(1, 4 - photos.count), matching: .images) {
+                    Label("Choose photo", systemImage: "photo.on.rectangle")
                 }
                 .buttonStyle(NoopButtonStyle(.secondary))
-                #endif
+                .disabled(photos.count >= 4)
                 Spacer()
                 if !photos.isEmpty {
                     Text("\(photos.count) photo(s)").font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
@@ -247,15 +248,16 @@ struct NutritionEstimateSheet: View {
         dismiss()
     }
 
-    /// Photos are sent as JPEG no larger than 1,600 px on the long side.
+    /// Picked photos join any already taken, up to four; each is sent as JPEG no larger than 1,600 px on
+    /// the long side. The selection is cleared once read, so the next pick adds rather than replaces.
     private func loadPhotos(_ items: [PhotosPickerItem]) async {
-        var out: [Data] = []
-        for item in items {
+        guard !items.isEmpty else { return }
+        for item in items where photos.count < 4 {
             if let data = try? await item.loadTransferable(type: Data.self), let jpeg = Self.downscaledJPEG(data) {
-                out.append(jpeg)
+                photos.append(jpeg)
             }
         }
-        photos = out
+        photoItems = []
     }
 
     static func downscaledJPEG(_ data: Data, maxPixel: Int = 1600) -> Data? {

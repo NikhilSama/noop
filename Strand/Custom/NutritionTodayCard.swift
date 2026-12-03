@@ -7,8 +7,8 @@ import WhoopStore
 //   OUT  resting (RMR) │ digestion (TEF) │ active so far │ over plan
 // The headline is in + planned deficit − out, so 0 is on plan, coloured by `NutritionBand`: the gap between
 // the bars' ends, drawn on the shorter one. Every term is printed in its segment where it fits, and under the
-// bars the same sum as an equation. One line names both levers; a third bar is the last seven finished days'
-// deficit against the target, with a tick at what was needed.
+// bars the same sum as an equation. One line names both levers; a third bar, centred on the target for the
+// last seven finished days, shows how far above or below it they ran.
 struct NutritionTodayCard: View {
     /// On Today the card opens the Nutrition screen; on that screen it doesn't link to itself.
     var linksToScreen = true
@@ -19,6 +19,9 @@ struct NutritionTodayCard: View {
     @AppStorage(NutritionPrefs.enabledKey) private var enabled = false
     @ObservedObject private var changes = NutritionChanges.shared
     @State private var snapshot: Snapshot?
+    /// The recipe picker behind the header's +, adding to the day shown.
+    @State private var adding = false
+    @State private var recipes: [String: NutritionRecipe] = [:]
 
     struct Snapshot: Equatable {
         var balance: NutritionBalance
@@ -53,8 +56,19 @@ struct NutritionTodayCard: View {
                 }
             }
             .task(id: "\(repo.refreshSeq)-\(changes.seq)-\(day ?? "")") { snapshot = await Self.load(repo, day: day) }
+            .sheet(isPresented: $adding) {
+                NutritionRecipePicker(recipes: recipes, preferred: [], title: "Add food") { recipeId, justCreated in
+                    adding = false
+                    let key = shownDay
+                    Task { await NutritionDayEditor.addFood(repo, day: key, recipeId: recipeId, justCreated: justCreated) }
+                }
+                .environmentObject(repo)
+            }
         }
     }
+
+    /// The day this card shows and adds to.
+    private var shownDay: String { min(day ?? Repository.localDayKey(Date()), Repository.localDayKey(Date())) }
 
     // MARK: Drawing
 
@@ -86,6 +100,19 @@ struct NutritionTodayCard: View {
                 Spacer()
                 Text(Self.signed(total)).font(StrandFont.headline).monospacedDigit()
                     .foregroundStyle(NutritionBand.of(offPlan: total, target: b.targetBalance).color)
+                // Add food without opening the screen (which has its own Add food). Borderless, so inside the
+                // card's link it takes its own tap.
+                if linksToScreen { Button {
+                    Task {
+                        recipes = await repo.nutritionRecipeList()
+                        adding = true
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill").font(StrandFont.title2)
+                        .foregroundStyle(StrandPalette.metricAmber)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Add food") }
             }
             if !s.hasStandard {
                 Text("Import your vault file in Settings → Features to set up your standard day.")
@@ -115,32 +142,59 @@ struct NutritionTodayCard: View {
         }
     }
 
-    /// The last seven finished days' deficit against what the target asks of them, so the number is how
-    /// much there is to catch up, or to spare. A tick marks the required deficit.
+    /// The last seven finished days against the deficit the target asked of them, as one bar centred on the
+    /// target: green to the left for under it (eaten less than planned, room to eat), red to the right for
+    /// over it (to catch up). The target itself is printed at the centre.
     @ViewBuilder
     private func weekBar(_ s: Snapshot) -> some View {
         if s.weekDays > 0 {
-            let achieved = -s.weekBalance, required = -s.weekTarget
-            let scale = max(abs(achieved), required, 1)
-            let fill = achieved < 0 ? StrandPalette.statusCritical
-                : (achieved >= required ? StrandPalette.statusPositive : StrandPalette.metricAmber)
-            let ink = achieved < 0 ? StrandPalette.onDarkPrimary : StrandPalette.inkOnBright
-            bar(label: "7 d", scale: scale, segments: [
-                Segment(kcal: abs(achieved), fill: fill, ink: ink, label: Self.signed(s.weekBalance)),
-            ], ticks: required > 0 ? [(required, StrandPalette.textPrimary)] : [])
+            let off = s.weekBalance - s.weekTarget      // > 0 over the target, < 0 under it
+            let reach = max(abs(off), abs(s.weekTarget), 1)
+            VStack(spacing: NoopMetrics.space1) {
+                HStack(spacing: NoopMetrics.space2) {
+                    Color.clear.frame(width: 30, height: 1)
+                    Text("Target \(Self.signed(s.weekTarget))")
+                        .font(StrandFont.caption).monospacedDigit().foregroundStyle(StrandPalette.textTertiary)
+                        .frame(maxWidth: .infinity)
+                }
+                HStack(spacing: NoopMetrics.space2) {
+                    Text(s.weekDays == 7 ? "7 d" : "\(s.weekDays) d").font(StrandFont.caption.weight(.semibold))
+                        .foregroundStyle(StrandPalette.textSecondary).frame(width: 30, alignment: .leading)
+                    GeometryReader { geo in
+                        let half = geo.size.width / 2
+                        let width = max(2, half * abs(off) / reach)
+                        let label = Self.signed(off)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(StrandPalette.textTertiary.opacity(0.12))
+                            Rectangle().fill(off > 0 ? StrandPalette.statusCritical : StrandPalette.statusPositive)
+                                .frame(width: width)
+                                .overlay {
+                                    if width >= CGFloat(label.count) * 7 + 6 {
+                                        Text(label).font(StrandFont.captionNumber).lineLimit(1)
+                                            .foregroundStyle(off > 0 ? StrandPalette.onDarkPrimary : StrandPalette.inkOnBright)
+                                    }
+                                }
+                                .offset(x: off > 0 ? half : half - width)
+                            Rectangle().fill(StrandPalette.textPrimary).frame(width: 2, height: 26).offset(x: half - 1)
+                        }
+                        .clipShape(Capsule())
+                    }
+                    .frame(height: 20)
+                }
+            }
             Text(Self.weekText(balance: s.weekBalance, target: s.weekTarget, days: s.weekDays))
                 .font(StrandFont.caption).monospacedDigit().foregroundStyle(StrandPalette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    /// "Last 7 days: −1650 of −2100 needed · 450 to catch up" (or "· 300 to spare").
+    /// "Last 7 days: 450 above target, to catch up" / "300 below target, room to eat" / "on target".
     static func weekText(balance: Double, target: Double, days: Int) -> String {
         let span = days == 7 ? String(localized: "Last 7 days") : String(localized: "Last \(days) tracked days")
-        let gap = Int((balance - target).rounded())
-        let tail = gap > 0 ? String(localized: "\(gap) to catch up")
-            : (gap < 0 ? String(localized: "\(-gap) to spare") : String(localized: "on plan"))
-        return "\(span): \(signed(balance)) of \(signed(target)) needed · \(tail)"
+        let off = Int((balance - target).rounded())
+        let tail = off > 0 ? String(localized: "\(off) above target, to catch up")
+            : (off < 0 ? String(localized: "\(-off) below target, room to eat") : String(localized: "on target"))
+        return "\(span): \(tail)"
     }
 
     private func bar(label: LocalizedStringKey, scale: Double, segments: [Segment],
