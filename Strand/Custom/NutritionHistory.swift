@@ -32,7 +32,7 @@ enum NutritionHistory {
         let apple = (try? await store.appleDaily(deviceId: "apple-health", from: from, to: to)) ?? []
         let strapByDay = Dictionary(metrics.map { ($0.day, $0.activeKcalEst) }, uniquingKeysWith: { a, _ in a })
         let appleByDay = Dictionary(apple.map { ($0.day, $0.activeKcal) }, uniquingKeysWith: { a, _ in a })
-        let elapsed = now.timeIntervalSince(Calendar.current.startOfDay(for: now)) / 86_400
+        let elapsed = strapCoverage(now: now)
         let workoutsByDay = await strapWorkouts(repo, from: from, now: now)
 
         let out = days.filter { $0.state == .standard || $0.state == .edited }.map { day -> Day in
@@ -46,6 +46,20 @@ enum NutritionHistory {
                        items: day.items, isToday: day.day == todayKey)
         }
         return Loaded(days: out, recipes: recipes, hasStandard: !versions.isEmpty)
+    }
+
+    /// The share of today that today's stored strap day energy covers: from midnight to the newest heart rate
+    /// the last scoring pass read, never past now. The figure only moves when a pass runs, and passes are
+    /// deferred for battery and skipped in the background, so measuring resting burn to the wall clock
+    /// instead took hours of it off a figure that didn't include them and zeroed the strap's active energy
+    /// (a 500 kcal walk then counted half, averaged against that zero).
+    static func strapCoverage(now: Date, asOf: Int? = nil, calendar: Calendar = .current) -> Double {
+        let midnight = calendar.startOfDay(for: now)
+        let elapsed = now.timeIntervalSince(midnight) / 86_400
+        let stamp = asOf ?? UserDefaults.standard.integer(forKey: IntelligenceEngine.strapEnergyAsOfKey)
+        let covered = (Double(stamp) - midnight.timeIntervalSince1970) / 86_400
+        guard stamp > 0, covered > 0 else { return elapsed }
+        return min(covered, elapsed)
     }
 
     /// The strap-measured workouts (Lift Log / manual, WHOOP-imported, detected) with an energy figure, by the

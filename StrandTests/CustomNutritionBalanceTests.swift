@@ -376,3 +376,41 @@ final class CustomCardioZonesTests: XCTestCase {
         XCTAssertFalse(CardioZones.isStrength("Elliptical"))
     }
 }
+
+/// Today's strap day energy is only as fresh as the last scoring pass, so resting burn comes off it up to the
+/// newest heart rate that pass read, not up to now.
+final class CustomNutritionStrapCoverageTests: XCTestCase {
+    private var cal: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 19_800)!
+        return c
+    }
+
+    func testStaleStrapFigureIsMeasuredToItsLastHeartRate() {
+        // 3 Dec 2026 (IST): looked at 17:00, the last pass read heart rate up to 09:00.
+        let midnight = cal.startOfDay(for: Date(timeIntervalSince1970: 1_796_300_000))
+        let now = midnight.addingTimeInterval(17 * 3600)
+        let asOf = Int(midnight.timeIntervalSince1970) + 9 * 3600
+        XCTAssertEqual(NutritionHistory.strapCoverage(now: now, asOf: asOf, calendar: cal), 9.0 / 24, accuracy: 1e-9)
+        // Measured to the clock, the morning's 700 kcal lost 862 of resting burn and the walk counted half.
+        let clock = NutritionBalance.active(apple: 661, strapDay: 700, rmr: 1217, dayFraction: 17.0 / 24)
+        let fixed = NutritionBalance.active(apple: 661, strapDay: 700, rmr: 1217, dayFraction: 9.0 / 24)
+        XCTAssertEqual(clock, 330.5, accuracy: 0.01)
+        XCTAssertGreaterThan(fixed, 450)
+    }
+
+    func testNoStampOrYesterdaysStampFallsBackToTheClock() {
+        let midnight = cal.startOfDay(for: Date(timeIntervalSince1970: 1_796_300_000))
+        let now = midnight.addingTimeInterval(12 * 3600)
+        XCTAssertEqual(NutritionHistory.strapCoverage(now: now, asOf: 0, calendar: cal), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(NutritionHistory.strapCoverage(now: now, asOf: Int(midnight.timeIntervalSince1970) - 60,
+                                                      calendar: cal), 0.5, accuracy: 1e-9)
+    }
+
+    func testAStampAheadOfTheClockIsCappedAtNow() {
+        let midnight = cal.startOfDay(for: Date(timeIntervalSince1970: 1_796_300_000))
+        let now = midnight.addingTimeInterval(6 * 3600)
+        XCTAssertEqual(NutritionHistory.strapCoverage(now: now, asOf: Int(now.timeIntervalSince1970) + 600,
+                                                      calendar: cal), 0.25, accuracy: 1e-9)
+    }
+}

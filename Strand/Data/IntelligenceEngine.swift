@@ -978,6 +978,11 @@ final class IntelligenceEngine: ObservableObject {
         // west-of-UTC user's evening crosses midnight UTC; bucketing by UTC put it in the next UTC day,
         // which the local read never found (Toronto/UTC-4 report).
         let nowLocalMidnight = Self.midnightLocal(now, offsetSec: tzOffset)
+        // nikhil/custom: the newest strap heart rate this pass scores, which is how far today's stored day
+        // energy reaches. Read before the day loop so HR landing mid-pass can't overstate it; published at
+        // the end beside the watermark for Nutrition (`strapEnergyAsOfKey`).
+        let strapEnergyAsOf = (try? await store.hrFingerprint(deviceId: regActiveId,
+                                                              from: now - 2 * 86_400, to: now))?.maxTs ?? 0
 
         // ── Learned habitual midsleep (#547) ──────────────────────────────────
         // Compute the user's habitual midsleep ONCE per run from the trailing sleep history so the
@@ -3021,6 +3026,7 @@ final class IntelligenceEngine: ObservableObject {
         // NON-forced tick can short-circuit while it's unchanged. Written ONLY at the end of a completed run (never on an
         // early guard-return), so an interrupted/failed run can't advance the watermark past unscored data.
         if !wmKey.isEmpty { UserDefaults.standard.set(wmKey, forKey: Self.analyzeWatermarkKey) }
+        if strapEnergyAsOf > 0 { UserDefaults.standard.set(strapEnergyAsOf, forKey: Self.strapEnergyAsOfKey) }
         markPostLoopPhase("tail")
         diagnosticSink?(AnalysisPhaseTally.logLine(scope: "postLoop", postLoopPhases), nil)
         // #1538: clear the started-mark and bank how long a COMPLETED pass costs on this install. The
@@ -3051,6 +3057,10 @@ final class IntelligenceEngine: ObservableObject {
     /// `analyzeRecent` scored against. A non-forced tick whose current fingerprint equals this skips the
     /// 21-day rescore; cleared implicitly by any scoring-stream insert (the fingerprint moves), so it self-heals.
     private static let analyzeWatermarkKey = "noop.analyzeWatermark"
+    /// nikhil/custom: epoch seconds of the newest strap heart rate behind the last completed pass's stored
+    /// day energy. Nutrition takes resting burn off today's strap figure only up to here, not up to now:
+    /// a deferred or backgrounded pass leaves that figure hours behind the clock.
+    nonisolated static let strapEnergyAsOfKey = "noop.nutritionStrapEnergyAsOf"
 
     /// CAPTURE-B (#814/#799): build the universal `dayOwner …` self-diagnostic line VERBATIM (the Test
     /// Centre export parser depends on this exact shape). `readId` is the owner this day was read+scored
