@@ -2,13 +2,13 @@ import SwiftUI
 import StrandDesign
 import WhoopStore
 
-// nikhil/custom — the Today nutrition card: two bars on one scale.
-//   IN   standard day │ extras │ deficit
-//   OUT  resting (RMR) │ digestion (TEF) │ active so far
-// The deficit segment is the real gap (out − in); a tick marks the target. When in > out the gap shows as a
-// red surplus on the OUT bar instead. The headline is in + planned deficit − out, so 0 is on plan, coloured
-// by `NutritionBand`; under the bars the same sum as an equation. One line names both levers, one the
-// Mon–Sun ledger.
+// nikhil/custom — the Today nutrition card: the equation as two bars on one scale.
+//   IN   standard day │ extras │ planned deficit │ room to spare
+//   OUT  resting (RMR) │ digestion (TEF) │ active so far │ over plan
+// The headline is in + planned deficit − out, so 0 is on plan, coloured by `NutritionBand`: the gap between
+// the bars' ends, drawn on the shorter one. Every term is printed in its segment where it fits, and under the
+// bars the same sum as an equation. One line names both levers; a third bar is the last seven finished days'
+// deficit against the target, with a tick at what was needed.
 struct NutritionTodayCard: View {
     /// On Today the card opens the Nutrition screen; on that screen it doesn't link to itself.
     var linksToScreen = true
@@ -25,11 +25,13 @@ struct NutritionTodayCard: View {
         var trim: (name: String, saves: Double)?
         var weekBalance: Double
         var weekTarget: Double
+        /// Tracked days among the last seven finished ones; `weekTarget` is the target times this.
+        var weekDays: Int
         var hasStandard: Bool
 
         static func == (a: Snapshot, b: Snapshot) -> Bool {
             a.balance == b.balance && a.trim?.name == b.trim?.name && a.trim?.saves == b.trim?.saves
-                && a.weekBalance == b.weekBalance && a.weekTarget == b.weekTarget && a.hasStandard == b.hasStandard
+                && a.weekBalance == b.weekBalance && a.weekTarget == b.weekTarget && a.weekDays == b.weekDays && a.hasStandard == b.hasStandard
         }
     }
 
@@ -56,11 +58,24 @@ struct NutritionTodayCard: View {
 
     // MARK: Drawing
 
+    /// One bar segment: its kcal, fill, and the ink its number is printed in.
+    private struct Segment {
+        var kcal: Double
+        var fill: Color
+        var ink: Color
+        var label: String
+    }
+
     private func content(_ s: Snapshot) -> some View {
         let b = s.balance
         let eq = b.equation
-        // One scale for both bars: whichever side is longer, plus the deficit target when it reaches further.
-        let scale = max(b.inKcal + max(0, -b.balance), b.outKcal + max(0, b.balance), b.inKcal - b.targetBalance, 1)
+        // IN carries the planned deficit as its third segment, so the two bars are the two sides of the
+        // equation and the headline is the gap between their ends. That gap rides the shorter bar: room to
+        // spare on IN (under plan), a red overshoot on OUT (over it).
+        let total = Double(eq.total)
+        let inSide = Double(eq.inKcal + eq.deficit), outSide = Double(eq.outKcal)
+        let scale = max(inSide + max(0, -total), outSide + max(0, total), 1)
+        let dark = StrandPalette.inkOnBright, light = StrandPalette.onDarkPrimary
         return VStack(alignment: .leading, spacing: NoopMetrics.space3) {
             HStack(spacing: NoopMetrics.space2) {
                 Image(systemName: "fork.knife").foregroundStyle(StrandPalette.metricAmber)
@@ -69,8 +84,8 @@ struct NutritionTodayCard: View {
                     Text(label).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                 }
                 Spacer()
-                Text(Self.signed(Double(eq.total))).font(StrandFont.headline).monospacedDigit()
-                    .foregroundStyle(NutritionBand.of(offPlan: Double(eq.total), target: b.targetBalance).color)
+                Text(Self.signed(total)).font(StrandFont.headline).monospacedDigit()
+                    .foregroundStyle(NutritionBand.of(offPlan: total, target: b.targetBalance).color)
             }
             if !s.hasStandard {
                 Text("Import your vault file in Settings → Features to set up your standard day.")
@@ -78,28 +93,57 @@ struct NutritionTodayCard: View {
             }
             // IN is green / yellow / grey and OUT blues and cyan, so no colour means two things.
             bar(label: "In", scale: scale, segments: [
-                (b.standardKcal, StrandPalette.statusPositive),
-                (b.extraKcal, StrandPalette.metricAmber),
-                (max(0, -b.balance), StrandPalette.textTertiary.opacity(0.55)),
-            ], ticks: [(b.inKcal - b.targetBalance, StrandPalette.textPrimary)]
-               + (b.fullStandardKcal > b.standardKcal + 1 ? [(b.fullStandardKcal, StrandPalette.textTertiary)] : []))
+                Segment(kcal: Double(eq.standard), fill: StrandPalette.statusPositive, ink: dark, label: "\(eq.standard)"),
+                Segment(kcal: Double(eq.extra), fill: StrandPalette.metricAmber, ink: dark, label: "\(eq.extra)"),
+                Segment(kcal: Double(eq.deficit), fill: StrandPalette.textTertiary.opacity(0.55), ink: StrandPalette.textPrimary,
+                        label: Self.signed(Double(eq.deficit))),
+                Segment(kcal: max(0, -total), fill: StrandPalette.statusPositive.opacity(0.25), ink: StrandPalette.textPrimary,
+                        label: Self.signed(total)),
+            ], ticks: b.fullStandardKcal > b.standardKcal + 1 ? [(b.fullStandardKcal, StrandPalette.textTertiary)] : [])
             bar(label: "Out", scale: scale, segments: [
-                (b.rmrKcal, StrandPalette.metricPurple),
-                (b.tefKcal, StrandPalette.xyloBlueBright),
-                (b.activeKcal, StrandPalette.metricCyan),
-                (max(0, b.balance), StrandPalette.statusCritical),
+                Segment(kcal: Double(eq.rmr), fill: StrandPalette.metricPurple, ink: light, label: "\(eq.rmr)"),
+                Segment(kcal: Double(eq.tef), fill: StrandPalette.xyloBlueBright, ink: dark, label: "\(eq.tef)"),
+                Segment(kcal: Double(eq.active), fill: StrandPalette.metricCyan, ink: dark, label: "\(eq.active)"),
+                Segment(kcal: max(0, total), fill: StrandPalette.statusCritical, ink: light, label: Self.signed(total)),
             ], ticks: [])
             Text(Self.equationText(eq))
                 .font(StrandFont.caption).monospacedDigit().foregroundStyle(StrandPalette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(lever(s)).font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Week: \(Self.signed(s.weekBalance)) of \(Self.signed(s.weekTarget))")
-                .font(StrandFont.caption).monospacedDigit().foregroundStyle(StrandPalette.textTertiary)
+            weekBar(s)
         }
     }
 
-    private func bar(label: LocalizedStringKey, scale: Double, segments: [(Double, Color)],
+    /// The last seven finished days' deficit against what the target asks of them, so the number is how
+    /// much there is to catch up, or to spare. A tick marks the required deficit.
+    @ViewBuilder
+    private func weekBar(_ s: Snapshot) -> some View {
+        if s.weekDays > 0 {
+            let achieved = -s.weekBalance, required = -s.weekTarget
+            let scale = max(abs(achieved), required, 1)
+            let fill = achieved < 0 ? StrandPalette.statusCritical
+                : (achieved >= required ? StrandPalette.statusPositive : StrandPalette.metricAmber)
+            let ink = achieved < 0 ? StrandPalette.onDarkPrimary : StrandPalette.inkOnBright
+            bar(label: "7 d", scale: scale, segments: [
+                Segment(kcal: abs(achieved), fill: fill, ink: ink, label: Self.signed(s.weekBalance)),
+            ], ticks: required > 0 ? [(required, StrandPalette.textPrimary)] : [])
+            Text(Self.weekText(balance: s.weekBalance, target: s.weekTarget, days: s.weekDays))
+                .font(StrandFont.caption).monospacedDigit().foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// "Last 7 days: −1650 of −2100 needed · 450 to catch up" (or "· 300 to spare").
+    static func weekText(balance: Double, target: Double, days: Int) -> String {
+        let span = days == 7 ? String(localized: "Last 7 days") : String(localized: "Last \(days) tracked days")
+        let gap = Int((balance - target).rounded())
+        let tail = gap > 0 ? String(localized: "\(gap) to catch up")
+            : (gap < 0 ? String(localized: "\(-gap) to spare") : String(localized: "on plan"))
+        return "\(span): \(signed(balance)) of \(signed(target)) needed · \(tail)"
+    }
+
+    private func bar(label: LocalizedStringKey, scale: Double, segments: [Segment],
                      ticks: [(Double, Color)]) -> some View {
         HStack(spacing: NoopMetrics.space2) {
             Text(label).font(StrandFont.caption.weight(.semibold)).foregroundStyle(StrandPalette.textSecondary)
@@ -110,19 +154,27 @@ struct NutritionTodayCard: View {
                     Capsule().fill(StrandPalette.textTertiary.opacity(0.12))
                     HStack(spacing: 1) {
                         ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                            if seg.0 > 0.5 {
-                                Rectangle().fill(seg.1).frame(width: max(2, w * seg.0 / scale))
+                            if seg.kcal > 0.5 {
+                                let width = max(2, w * seg.kcal / scale)
+                                Rectangle().fill(seg.fill).frame(width: width)
+                                    .overlay {
+                                        // A number only where it fits; the equation below carries every one.
+                                        if width >= CGFloat(seg.label.count) * 7 + 6 {
+                                            Text(seg.label).font(StrandFont.captionNumber)
+                                                .foregroundStyle(seg.ink).lineLimit(1)
+                                        }
+                                    }
                             }
                         }
                     }
                     .clipShape(Capsule())
                     ForEach(Array(ticks.enumerated()), id: \.offset) { _, tick in
-                        Rectangle().fill(tick.1).frame(width: 2, height: 18)
+                        Rectangle().fill(tick.1).frame(width: 2, height: 26)
                             .offset(x: min(w - 2, max(0, w * tick.0 / scale - 1)))
                     }
                 }
             }
-            .frame(height: 14)
+            .frame(height: 20)
         }
     }
 
@@ -161,10 +213,11 @@ struct NutritionTodayCard: View {
         let now = Date()
         let todayKey = Repository.localDayKey(now)
         let key = min(day ?? todayKey, todayKey)
-        let dayDate = NutritionHistory.date(key) ?? now
-        let mondayKey = Repository.localDayKey(NutritionHistory.monday(of: dayDate))
-        guard let loaded = await NutritionHistory.load(repo, from: mondayKey, to: key, now: now) else { return nil }
-        let week = loaded.days.reduce(0) { $0 + $1.balance.balance }
+        let weekFrom = Repository.dayKeys(offset: -7, from: key)
+        guard let loaded = await NutritionHistory.load(repo, from: weekFrom, to: key, now: now) else { return nil }
+        // The seven finished days before the one shown (today is still filling, so it would read as a surplus).
+        let week = loaded.days.filter { $0.day < key }
+        let weekBalance = week.reduce(0) { $0 + $1.balance.balance }
         let shown = loaded.days.first { $0.day == key }
         let balance: NutritionBalance
         if let shown {
@@ -181,7 +234,8 @@ struct NutritionTodayCard: View {
                 appleActiveKcal: apple, strapDayKcal: strap, dayFraction: elapsed, strapWorkouts: workouts)
         }
         let trim = shown.flatMap { NutritionBalance.trimSuggestion(items: $0.items, recipes: loaded.recipes, need: balance.toGo) }
-        return Snapshot(balance: balance, trim: trim.map { ($0.name, $0.saves) }, weekBalance: week,
-                        weekTarget: Double(NutritionPlan.targetBalance) * 7, hasStandard: loaded.hasStandard)
+        return Snapshot(balance: balance, trim: trim.map { ($0.name, $0.saves) }, weekBalance: weekBalance,
+                        weekTarget: Double(NutritionPlan.targetBalance) * Double(week.count), weekDays: week.count,
+                        hasStandard: loaded.hasStandard)
     }
 }

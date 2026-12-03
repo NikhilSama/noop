@@ -414,3 +414,15 @@ final class CustomNutritionStrapCoverageTests: XCTestCase {
                                                       calendar: cal), 0.25, accuracy: 1e-9)
     }
 }
+
+/// The last-seven-days line under the week bar: the deficit against what the target needed, and the gap.
+final class CustomNutritionWeekTextTests: XCTestCase {
+    func testBehindAheadAndShortHistory() {
+        XCTAssertEqual(NutritionTodayCard.weekText(balance: -1650, target: -2100, days: 7),
+                       "Last 7 days: −1650 of −2100 needed · 450 to catch up")
+        XCTAssertEqual(NutritionTodayCard.weekText(balance: -2400, target: -2100, days: 7),
+                       "Last 7 days: −2400 of −2100 needed · 300 to spare")
+        XCTAssertEqual(NutritionTodayCard.weekText(balance: -900, target: -900, days: 3),
+                       "Last 3 tracked days: −900 of −900 needed · on plan")
+    }
+}
