@@ -458,7 +458,9 @@ struct LiftSessionDetailSheet: View {
         let rows = (try? await store.workouts(deviceId: repo.deviceId,
                                               from: session.startTs - 1,
                                               to: session.startTs + 1, limit: 10)) ?? []
+        // nikhil/custom: shown with the strength cap, as everywhere else (`StrengthEnergy`).
         workout = rows.first { $0.startTs == session.startTs && $0.sport == session.sport }
+            .map { StrengthEnergy.capped($0).row }
         // nikhil/custom: a session logged onto a Watch workout is pinned to a row in the Apple Health
         // namespace, which the strap-only read above does not see.
         if workout == nil, isAttached {

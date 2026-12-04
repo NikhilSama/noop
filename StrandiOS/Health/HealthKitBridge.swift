@@ -1397,10 +1397,12 @@ final class HealthKitBridge: ObservableObject {
         let appleRows = (try? await whoopStore.workouts(deviceId: appleDeviceId, from: fromTs, to: toTs,
                                                         limit: Self.workoutReadLimit)) ?? []
         let watchStrength = appleRows.filter { $0.sport == LiftingImporter.sport }
+        // nikhil/custom: a strength session goes to Health with its energy capped (`StrengthEnergy`); the
+        // energy is in the fingerprint below, so a copy written before the cap is rewritten.
         let rows = byKey.values.sorted { $0.startTs < $1.startTs }.filter { row in
             row.sport != LiftingImporter.sport
                 || !watchStrength.contains { LiftWatchWorkout.overlapsMostly(row.startTs, row.endTs, $0.startTs, $0.endTs) }
-        }
+        }.map { StrengthEnergy.capped($0).row }
 
         func key(_ row: WorkoutRow) -> String { HealthWriteback.appleHealthWorkoutKey(startTs: row.startTs) }
 

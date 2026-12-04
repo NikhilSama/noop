@@ -71,7 +71,7 @@ struct NutritionBalance: Equatable {
     /// rows keep those ids when it is edited, so a swapped row still counts as standard).
     static func make(day: NutritionDay, standardSlots: [NutritionItem], recipes: [String: NutritionRecipe],
                      appleActiveKcal: Double?, strapDayKcal: Double?, dayFraction: Double,
-                     strapWorkouts: [StrapWorkout] = [],
+                     strapWorkouts: [StrapWorkout] = [], appleExcessKcal: Double = 0,
                      rmr: Double = Double(NutritionPlan.rmrKcal), tefPercent: Double = Double(NutritionPlan.tefPercent),
                      target: Double = Double(NutritionPlan.targetBalance)) -> NutritionBalance {
         let ids = Set(standardSlots.map(\.id))
@@ -83,7 +83,9 @@ struct NutritionBalance: Equatable {
         return NutritionBalance(
             standardKcal: standard, extraKcal: extra, fullStandardKcal: kcal(standardSlots),
             rmrKcal: rmr, tefKcal: (standard + extra) * tefPercent / 100,
-            activeKcal: active(apple: appleActiveKcal, strapDay: strapDayKcal, rmr: rmr, dayFraction: dayFraction,
+            activeKcal: active(apple: appleActiveKcal.map { max(0, $0 - appleExcessKcal) },
+                               strapDay: strapDayKcal.map { max(0, $0 - strapWorkouts.reduce(0) { $0 + $1.excessKcal }) },
+                               rmr: rmr, dayFraction: dayFraction,
                                strapWorkoutActive: workoutActive(strapWorkouts, rmr: rmr)),
             targetBalance: target)
     }
@@ -94,6 +96,9 @@ struct NutritionBalance: Equatable {
     struct StrapWorkout: Equatable {
         var energyKcal: Double
         var durationS: Double
+        /// What the strength cap (`StrengthEnergy`) took off `energyKcal`; the strap's whole-day estimate
+        /// counted the same heart rate, so it comes off that too.
+        var excessKcal: Double = 0
     }
 
     /// Strap workouts' ACTIVE energy: gross energy less the resting burn over the same minutes.

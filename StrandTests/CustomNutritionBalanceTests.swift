@@ -426,3 +426,36 @@ final class CustomNutritionWeekTextTests: XCTestCase {
                        "Last 3 tracked days: on target")
     }
 }
+
+/// A strength session's energy is the lower of what was measured and 4.5 METs over its length.
+final class CustomStrengthEnergyTests: XCTestCase {
+    private func row(_ sport: String, kcal: Double?, minutes: Int) -> WorkoutRow {
+        WorkoutRow(startTs: 1_000_000, endTs: 1_000_000 + minutes * 60, sport: sport, source: "manual",
+                   durationS: Double(minutes * 60), energyKcal: kcal, avgHr: 129, maxHr: 166, strain: nil,
+                   distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
+    }
+
+    func testLiftIsCappedAtFourAndAHalfMets() {
+        // 4 Dec 2026: 115 min at 129 bpm read 1,547 kcal; 4.5 × 67.5 kg × 115/60 h = 582.2.
+        let (capped, excess) = StrengthEnergy.capped(row("Strength Training", kcal: 1547, minutes: 115), weightKg: 67.5)
+        XCTAssertEqual(capped.energyKcal ?? 0, 582.1875, accuracy: 0.001)
+        XCTAssertEqual(excess, 1547 - 582.1875, accuracy: 0.001)
+    }
+
+    func testAMeasuredValueUnderTheCapAndCardioAreUntouched() {
+        XCTAssertEqual(StrengthEnergy.capped(row("Strength Training", kcal: 300, minutes: 60), weightKg: 67.5).excessKcal, 0)
+        XCTAssertEqual(StrengthEnergy.capped(row("Running", kcal: 1500, minutes: 60), weightKg: 67.5).row.energyKcal, 1500)
+        XCTAssertNil(StrengthEnergy.capped(row("Strength Training", kcal: nil, minutes: 60), weightKg: 67.5).row.energyKcal)
+    }
+
+    func testTheExcessComesOffBothSidesOfTheActiveAverage() {
+        // Apple counted a Watch lift's 1,000 kcal; capped it is 400, so Apple's day drops by 600. The strap's
+        // day counted its own lift's heart rate the same way.
+        let w = NutritionBalance.StrapWorkout(energyKcal: 582, durationS: 6900, excessKcal: 965)
+        let b = NutritionBalance.make(day: NutritionDay(day: "2026-12-04", state: .none, items: []), standardSlots: [],
+                                      recipes: [:], appleActiveKcal: 1134, strapDayKcal: 3000, dayFraction: 1,
+                                      strapWorkouts: [w], appleExcessKcal: 600, rmr: 1217)
+        // Apple 534; strap max(3000 − 965 − 1217, 582 − 1217·6900/86400) = 818; average 676.
+        XCTAssertEqual(b.activeKcal, (534 + 818) / 2, accuracy: 0.001)
+    }
+}

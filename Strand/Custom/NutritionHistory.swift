@@ -34,6 +34,7 @@ enum NutritionHistory {
         let appleByDay = Dictionary(apple.map { ($0.day, $0.activeKcal) }, uniquingKeysWith: { a, _ in a })
         let elapsed = strapCoverage(now: now)
         let workoutsByDay = await strapWorkouts(repo, from: from, now: now)
+        let appleExcessByDay = await appleStrengthExcess(repo, from: from, now: now)
 
         let out = days.filter { $0.state == .standard || $0.state == .edited }.map { day -> Day in
             let slots = NutritionResolve.standardSlots(on: day.day, versions: versions) ?? []
@@ -41,7 +42,8 @@ enum NutritionHistory {
                                           appleActiveKcal: appleByDay[day.day] ?? nil,
                                           strapDayKcal: strapByDay[day.day] ?? nil,
                                           dayFraction: day.day == todayKey ? elapsed : 1,
-                                          strapWorkouts: workoutsByDay[day.day] ?? [])
+                                          strapWorkouts: workoutsByDay[day.day] ?? [],
+                                          appleExcessKcal: appleExcessByDay[day.day] ?? 0)
             return Day(day: day.day, balance: b, macros: NutritionMacro.totals(day.items, recipes: recipes),
                        items: day.items, isToday: day.day == todayKey)
         }
@@ -70,18 +72,36 @@ enum NutritionHistory {
         async -> [String: [NutritionBalance.StrapWorkout]] {
         let start = date(from) ?? now
         let days = max(1, Int(now.timeIntervalSince(start) / 86_400) + 2)
-        let rows = await repo.workoutRows(days: days)
+        let rows = await repo.workoutRows(days: days, capStrength: false)
         let nowTs = Int(now.timeIntervalSince1970)
         var out: [String: [NutritionBalance.StrapWorkout]] = [:]
-        for row in rows {
-            switch WorkoutSource.classify(row.source) {
+        for raw in rows {
+            switch WorkoutSource.classify(raw.source) {
             case .manual, .whoop, .detected: break
             default: continue
             }
+            let (row, excess) = StrengthEnergy.capped(raw)
             guard let kcal = row.energyKcal, kcal > 0, row.endTs > row.startTs, row.startTs <= nowTs else { continue }
             let day = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
             guard day >= from else { continue }
-            out[day, default: []].append(.init(energyKcal: kcal, durationS: Double(row.endTs - row.startTs)))
+            out[day, default: []].append(.init(energyKcal: kcal, durationS: Double(row.endTs - row.startTs),
+                                               excessKcal: excess))
+        }
+        return out
+    }
+
+    /// Per local day, what the strength cap takes off Apple Health strength workouts (a Watch-recorded
+    /// lift): Apple's active total counted their full measured energy, so the excess comes off it.
+    static func appleStrengthExcess(_ repo: Repository, from: String, now: Date = Date()) async -> [String: Double] {
+        let start = date(from) ?? now
+        let days = max(1, Int(now.timeIntervalSince(start) / 86_400) + 2)
+        var out: [String: Double] = [:]
+        for raw in await repo.workoutRows(days: days, capStrength: false)
+        where WorkoutSource.isAppleHealth(raw.source) {
+            let excess = StrengthEnergy.capped(raw).excessKcal
+            guard excess > 0 else { continue }
+            let day = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(raw.startTs)))
+            if day >= from { out[day, default: 0] += excess }
         }
         return out
     }
