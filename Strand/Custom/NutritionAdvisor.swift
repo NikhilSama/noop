@@ -20,7 +20,7 @@ enum NutritionAdvisor {
 
     Rules:
     - 2 to 4 suggestions, best first. Each is an ALTERNATIVE that fits the kcal left on its own.
-    - Prefer the library: give its id, a portion from 0.25, 0.33, 0.5, 1, 1.5, 2, 3, and its numbers × the \
+    - Prefer the library: give its id, a portion from 0.1, 0.2, 0.25, 0.33, 0.5, 1, 1.5, 2, 3, and its numbers × the \
     portion. At most one suggestion from outside the library, with your own estimate and recipeId null.
     - Close the biggest gap first. Protein under its min → lean protein (grilled chicken, eggs, whey, Greek \
     yogurt). Protein met but kcal left → complex carbs, fruit, or a small amount of dark chocolate, or \

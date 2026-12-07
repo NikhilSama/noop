@@ -142,11 +142,11 @@ struct NutritionDayEditor: View {
     static func portionPrefix(_ p: Double) -> String { p == 1 ? "" : portionLabel(p) + " " }
 
     /// The Portion menu's choices.
-    static let portions: [Double] = [0.25, 1.0 / 3, 0.5, 1, 1.5, 2, 3]
+    static let portions: [Double] = [0.1, 0.2, 0.25, 1.0 / 3, 0.5, 1, 1.5, 2, 3]
 
-    /// "¼", "⅓", "½", "1½", "2×"; the vault reads the same glyphs back.
+    /// "⅒", "⅕", "¼", "⅓", "½", "1½", "2×"; the vault reads the same glyphs back.
     static func portionLabel(_ p: Double) -> String {
-        let glyphs: [(Double, String)] = [(0.25, "¼"), (1.0 / 3, "⅓"), (0.5, "½"), (2.0 / 3, "⅔"), (0.75, "¾"), (1.5, "1½")]
+        let glyphs: [(Double, String)] = [(0.1, "⅒"), (0.2, "⅕"), (0.25, "¼"), (1.0 / 3, "⅓"), (0.5, "½"), (2.0 / 3, "⅔"), (0.75, "¾"), (1.5, "1½")]
         if let g = glyphs.first(where: { abs($0.0 - p) < 0.001 }) { return g.1 }
         return p == p.rounded() ? "\(Int(p))×" : String(format: "%.2g×", p)
     }

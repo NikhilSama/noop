@@ -177,7 +177,7 @@ final class CustomNutritionEquationTests: XCTestCase {
 // nikhil/custom — the Portion menu's labels.
 final class CustomNutritionPortionTests: XCTestCase {
     func testLabels() {
-        XCTAssertEqual(NutritionDayEditor.portions.map(NutritionDayEditor.portionLabel), ["¼", "⅓", "½", "1×", "1½", "2×", "3×"])
+        XCTAssertEqual(NutritionDayEditor.portions.map(NutritionDayEditor.portionLabel), ["⅒", "⅕", "¼", "⅓", "½", "1×", "1½", "2×", "3×"])
         XCTAssertEqual(NutritionDayEditor.portionPrefix(1), "")
         XCTAssertEqual(NutritionDayEditor.portionPrefix(1.0 / 3), "⅓ ")
     }
